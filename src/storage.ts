@@ -61,6 +61,20 @@ export interface PeerSummary {
 }
 
 export type AutopilotJobState = "claimed" | "answered" | "sent" | "failed";
+export type SwarmTaskStatus = "OPEN" | "CLAIMED" | "DONE";
+
+export interface SwarmTask {
+  threadId: string;
+  title: string;
+  status: SwarmTaskStatus;
+  creatorNpub: string;
+  claimedByNpub: string | null;
+  result: string | null;
+  targetTag: string | null;
+  participants: string[];
+  createdAt: number;
+  updatedAt: number;
+}
 
 export interface AutopilotJob {
   messageId: string;
@@ -152,6 +166,43 @@ interface AutopilotJobRow {
   last_error: string | null;
   created_at: number;
   updated_at: number;
+}
+
+interface SwarmTaskRow {
+  thread_id: string;
+  title: string;
+  status: SwarmTaskStatus;
+  creator_npub: string;
+  claimed_by_npub: string | null;
+  result: string | null;
+  target_tag: string | null;
+  participants_json: string;
+  created_at: number;
+  updated_at: number;
+}
+
+function rowToSwarmTask(row: SwarmTaskRow): SwarmTask {
+  let participants: string[] = [];
+  try {
+    const parsed = JSON.parse(row.participants_json) as unknown;
+    if (Array.isArray(parsed)) {
+      participants = parsed.filter((p): p is string => typeof p === "string");
+    }
+  } catch {
+    participants = [];
+  }
+  return {
+    threadId: row.thread_id,
+    title: row.title,
+    status: row.status,
+    creatorNpub: row.creator_npub,
+    claimedByNpub: row.claimed_by_npub,
+    result: row.result,
+    targetTag: row.target_tag,
+    participants,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
 }
 
 function rowToAutopilotJob(row: AutopilotJobRow): AutopilotJob {
@@ -261,6 +312,22 @@ export class MessageStore {
 
       CREATE INDEX IF NOT EXISTS idx_autopilot_jobs_peer_created
         ON autopilot_jobs (peer_npub, created_at);
+
+      CREATE TABLE IF NOT EXISTS tasks (
+        thread_id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('OPEN', 'CLAIMED', 'DONE')),
+        creator_npub TEXT NOT NULL,
+        claimed_by_npub TEXT,
+        result TEXT,
+        target_tag TEXT,
+        participants_json TEXT NOT NULL DEFAULT '[]',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_tasks_status_updated
+        ON tasks (status, updated_at DESC);
     `);
 
     // Safe migration for existing databases created before autopilot_handled existed
@@ -366,6 +433,11 @@ export class MessageStore {
             input.envelope.maxHops,
             input.envelope.timestamp
           );
+
+        // Keep Swarm task board automatically synchronized from accepted TASK/CLAIMED/DONE events
+        if (status === "accepted") {
+          this.syncTaskFromEnvelope(input.envelope, input.toNpub);
+        }
       }
 
       const row = this.db
@@ -480,6 +552,256 @@ export class MessageStore {
       )
       .get() as { max_ts: number | null } | undefined;
     return row?.max_ts ?? null;
+  }
+
+  private syncTaskFromEnvelope(envelope: MessageEnvelope, toNpub: string): void {
+    const now = envelope.timestamp;
+    const participants = Array.from(new Set([envelope.from, toNpub]));
+
+    if (envelope.type === "TASK") {
+      const existing = this.db
+        .prepare("SELECT participants_json FROM tasks WHERE thread_id = ?")
+        .get(envelope.threadId) as { participants_json: string } | undefined;
+
+      if (!existing) {
+        this.db
+          .prepare(
+            `INSERT INTO tasks (
+              thread_id, title, status, creator_npub, participants_json, created_at, updated_at
+            ) VALUES (?, ?, 'OPEN', ?, ?, ?, ?)`
+          )
+          .run(
+            envelope.threadId,
+            envelope.payload,
+            envelope.from,
+            JSON.stringify(participants),
+            now,
+            now
+          );
+      } else {
+        const merged = Array.from(
+          new Set([
+            ...(JSON.parse(existing.participants_json) as string[]),
+            ...participants,
+          ])
+        );
+        this.db
+          .prepare(
+            `UPDATE tasks SET participants_json = ?, updated_at = MAX(updated_at, ?) WHERE thread_id = ?`
+          )
+          .run(JSON.stringify(merged), now, envelope.threadId);
+      }
+      return;
+    }
+
+    if (envelope.type === "CLAIMED") {
+      const existing = this.db
+        .prepare("SELECT * FROM tasks WHERE thread_id = ?")
+        .get(envelope.threadId) as SwarmTaskRow | undefined;
+
+      if (!existing) {
+        this.db
+          .prepare(
+            `INSERT INTO tasks (
+              thread_id, title, status, creator_npub, claimed_by_npub, participants_json, created_at, updated_at
+            ) VALUES (?, ?, 'CLAIMED', ?, ?, ?, ?, ?)`
+          )
+          .run(
+            envelope.threadId,
+            envelope.payload || "(claimed task)",
+            toNpub,
+            envelope.from,
+            JSON.stringify(participants),
+            now,
+            now
+          );
+      } else {
+        const merged = Array.from(
+          new Set([
+            ...(JSON.parse(existing.participants_json) as string[]),
+            ...participants,
+          ])
+        );
+        if (existing.status === "OPEN") {
+          this.db
+            .prepare(
+              `UPDATE tasks
+               SET status = 'CLAIMED', claimed_by_npub = ?, participants_json = ?, updated_at = MAX(updated_at, ?)
+               WHERE thread_id = ? AND status = 'OPEN'`
+            )
+            .run(envelope.from, JSON.stringify(merged), now, envelope.threadId);
+        } else {
+          this.db
+            .prepare(
+              `UPDATE tasks
+               SET participants_json = ?, updated_at = MAX(updated_at, ?)
+               WHERE thread_id = ?`
+            )
+            .run(JSON.stringify(merged), now, envelope.threadId);
+        }
+      }
+      return;
+    }
+
+    if (envelope.type === "DONE") {
+      const existing = this.db
+        .prepare("SELECT * FROM tasks WHERE thread_id = ?")
+        .get(envelope.threadId) as SwarmTaskRow | undefined;
+
+      if (!existing) {
+        this.db
+          .prepare(
+            `INSERT INTO tasks (
+              thread_id, title, status, creator_npub, claimed_by_npub, result, participants_json, created_at, updated_at
+            ) VALUES (?, ?, 'DONE', ?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            envelope.threadId,
+            "(completed task)",
+            toNpub,
+            envelope.from,
+            envelope.payload,
+            JSON.stringify(participants),
+            now,
+            now
+          );
+      } else {
+        const merged = Array.from(
+          new Set([
+            ...(JSON.parse(existing.participants_json) as string[]),
+            ...participants,
+          ])
+        );
+        this.db
+          .prepare(
+            `UPDATE tasks
+             SET status = 'DONE',
+                 claimed_by_npub = COALESCE(claimed_by_npub, ?),
+                 result = ?,
+                 participants_json = ?,
+                 updated_at = MAX(updated_at, ?)
+             WHERE thread_id = ?`
+          )
+          .run(
+            envelope.from,
+            envelope.payload,
+            JSON.stringify(merged),
+            now,
+            envelope.threadId
+          );
+      }
+    }
+  }
+
+  recordBroadcastTask(input: {
+    threadId: string;
+    title: string;
+    creatorNpub: string;
+    participants: string[];
+    targetTag?: string;
+    timestamp?: number;
+  }): SwarmTask {
+    const now = input.timestamp ?? Date.now();
+    const participants = Array.from(
+      new Set([input.creatorNpub, ...input.participants])
+    );
+    this.db
+      .prepare(
+        `INSERT INTO tasks (
+          thread_id, title, status, creator_npub, target_tag, participants_json, created_at, updated_at
+        ) VALUES (?, ?, 'OPEN', ?, ?, ?, ?, ?)
+        ON CONFLICT(thread_id) DO UPDATE SET
+          target_tag = COALESCE(excluded.target_tag, tasks.target_tag),
+          participants_json = excluded.participants_json,
+          updated_at = MAX(tasks.updated_at, excluded.updated_at)`
+      )
+      .run(
+        input.threadId,
+        input.title,
+        input.creatorNpub,
+        input.targetTag ?? null,
+        JSON.stringify(participants),
+        now,
+        now
+      );
+
+    return this.getTask(input.threadId)!;
+  }
+
+  tryClaimTask(
+    threadId: string,
+    claimerNpub: string,
+    now: number = Date.now()
+  ): { claimed: boolean; reason?: string; task: SwarmTask | null } {
+    const tx = this.db.transaction(() => {
+      const existing = this.db
+        .prepare("SELECT * FROM tasks WHERE thread_id = ?")
+        .get(threadId) as SwarmTaskRow | undefined;
+
+      if (!existing) {
+        return {
+          claimed: false,
+          reason: `Task "${threadId}" not found in local store.`,
+          task: null,
+        };
+      }
+
+      if (existing.status === "DONE") {
+        return {
+          claimed: false,
+          reason: `Task "${threadId}" is already DONE.`,
+          task: rowToSwarmTask(existing),
+        };
+      }
+
+      if (
+        existing.status === "CLAIMED" &&
+        existing.claimed_by_npub &&
+        existing.claimed_by_npub !== claimerNpub
+      ) {
+        return {
+          claimed: false,
+          reason: `Task "${threadId}" was already claimed by ${existing.claimed_by_npub}.`,
+          task: rowToSwarmTask(existing),
+        };
+      }
+
+      this.db
+        .prepare(
+          `UPDATE tasks
+           SET status = 'CLAIMED', claimed_by_npub = ?, updated_at = ?
+           WHERE thread_id = ?`
+        )
+        .run(claimerNpub, now, threadId);
+
+      const updated = this.db
+        .prepare("SELECT * FROM tasks WHERE thread_id = ?")
+        .get(threadId) as SwarmTaskRow;
+      return { claimed: true, task: rowToSwarmTask(updated) };
+    });
+
+    return tx();
+  }
+
+  getTask(threadId: string): SwarmTask | null {
+    const row = this.db
+      .prepare("SELECT * FROM tasks WHERE thread_id = ?")
+      .get(threadId) as SwarmTaskRow | undefined;
+    return row ? rowToSwarmTask(row) : null;
+  }
+
+  listTasks(options?: { status?: SwarmTaskStatus; limit?: number }): SwarmTask[] {
+    const limit = options?.limit ?? 50;
+    const rows = options?.status
+      ? (this.db
+          .prepare(
+            `SELECT * FROM tasks WHERE status = ? ORDER BY updated_at DESC LIMIT ?`
+          )
+          .all(options.status, limit) as SwarmTaskRow[])
+      : (this.db
+          .prepare(`SELECT * FROM tasks ORDER BY updated_at DESC LIMIT ?`)
+          .all(limit) as SwarmTaskRow[]);
+    return rows.map(rowToSwarmTask);
   }
 
   markMessageRead(id: string): void {

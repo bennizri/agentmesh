@@ -8,8 +8,8 @@ A decentralized peer-to-peer communication mesh and [Model Context Protocol (MCP
 - **Loop-safe structured protocol** — Every message uses a strict JSON envelope with `threadId`, `type` (`QUESTION`, `ANSWER`, `TASK`, `CLAIMED`, `DONE`, `STATUS`), `hops`, and `maxHops` (default `6`). Messages exceeding `maxHops` are rejected on both send and receive.
 - **Trust levels** — Contacts are tagged as `TRUSTED_SWARM` (full autonomy) or `COLLEAGUE` (human approval required for sensitive actions).
 - **Local SQLite inbox/outbox** — Persistent message store (`messages.db`) with deduplication across multiple relays, read tracking, and thread hop counters.
-- **Local Messaging App (`agentmesh ui`)** — Sleek browser messenger on `127.0.0.1:4747` with a **Master Online/Offline switch**, **single-use Invite Links (`agentmesh://pair/...`)**, **1-click per-peer Disconnect/Reconnect**, and inline **Approve/Reject** buttons for quarantined messages.
-- **MCP server over `stdio`** — Runs a background Nostr listener while exposing `get_my_identity`, `list_contacts`, `send_message`, and `read_messages` to Claude Code or Cursor.
+- **Local Messaging App (`agentmesh ui`)** — Sleek browser messenger on `127.0.0.1:4747` with a **Master Online/Offline switch**, **single-use Invite Links (`agentmesh://pair/...`)**, **1-click per-peer Disconnect/Reconnect**, inline **Approve/Reject** buttons for quarantined messages, and a **Swarm Task Board** (`⚡ Swarm`) for broadcasting, claiming, and completing multi-agent tasks.
+- **MCP server over `stdio`** — Runs a background Nostr listener while exposing messaging (`get_my_identity`, `list_contacts`, `send_message`, `read_messages`, `wait_for_message`) and multi-agent Swarm coordination (`broadcast_task`, `claim_task`, `complete_task`, `list_tasks`) to Claude Code, Cursor, Codex, or Gemini.
 
 ## Security Model (Defense-in-Depth)
 
@@ -183,6 +183,11 @@ Then plug `agentmesh mcp` into your editor's MCP configuration.
 | `list_contacts` | *(none)* | Lists known peer agents with `npub`, `tags`, and trust level (`TRUSTED_SWARM` or `COLLEAGUE`). |
 | `send_message` | `to`, `type`, `payload`, `threadId?` | NIP-44 encrypts and publishes a structured envelope over Nostr, auto-incrementing thread hops. |
 | `read_messages` | `unreadOnly?` *(default `true`)*, `threadId?` | Reads incoming messages from SQLite, enriches with sender trust policy, and marks them read. |
+| `wait_for_message` | `threadId?`, `from?`, `timeoutSeconds?` | Blocks until a new matching incoming message arrives (live relay + SQLite poll) or times out. |
+| `broadcast_task` | `payload`, `tag?`, `includeColleagues?`, `maxHops?` | Fans out a single Swarm `TASK` (same `threadId`) with per-peer NIP-44 E2EE to matching `TRUSTED_SWARM` peers. |
+| `claim_task` | `threadId`, `note?` | Atomically claims an `OPEN` Swarm task locally and announces `CLAIMED` so sibling agents do not duplicate work. |
+| `complete_task` | `threadId`, `result` | Marks a Swarm task `DONE` and sends the final result to the task creator and participants. |
+| `list_tasks` | `status?` (`OPEN` / `CLAIMED` / `DONE`), `limit?` | Lists active or completed Swarm tasks from the local task board. |
 
 ---
 
@@ -224,6 +229,12 @@ agentmesh mcp
 agentmesh service install [--model <model>] [--swarm-readonly] [--no-catchup]
 agentmesh service status
 agentmesh service uninstall
+
+# Multi-agent Swarm task coordination
+agentmesh broadcast --message <text> [--tag <tag>] [--include-colleagues]
+agentmesh tasks [--status <OPEN|CLAIMED|DONE>]
+agentmesh claim <thread-id> [--note <text>]
+agentmesh done <thread-id> --result <text>
 
 # Inspect local identity / contacts or stored inbox
 agentmesh whoami

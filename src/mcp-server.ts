@@ -449,6 +449,172 @@ export async function startMcpServer(homeDir: string = getNodeHome()): Promise<v
     }
   );
 
+  server.registerTool(
+    "broadcast_task",
+    {
+      description:
+        "Broadcasts a Swarm TASK (shared threadId) with per-peer NIP-44 E2EE encryption to all TRUSTED_SWARM peers (or filtered by capability tag). Peers can claim it with claim_task to avoid duplicate work.",
+      inputSchema: {
+        payload: z.string().min(1).describe("Task description / instructions"),
+        tag: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Optional contact tag filter (e.g. 'backend', 'frontend')"),
+        includeColleagues: z
+          .boolean()
+          .optional()
+          .describe("Include COLLEAGUE peers too (default: false, TRUSTED_SWARM only)"),
+      },
+    },
+    async ({ payload, tag, includeColleagues }) => {
+      try {
+        const res = await nostr.broadcastTask({
+          payload,
+          tag,
+          includeColleagues: includeColleagues === true,
+        });
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(res, null, 2),
+            },
+          ],
+        };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: `broadcast_task failed: ${err instanceof Error ? err.message : String(err)}`,
+            },
+          ],
+        };
+      }
+    }
+  );
+
+  server.registerTool(
+    "claim_task",
+    {
+      description:
+        "Atomically claims an OPEN Swarm task by threadId and broadcasts CLAIMED to the creator and swarm peers so no two agents work on the same task.",
+      inputSchema: {
+        threadId: z.string().min(1).describe("The task's threadId"),
+        note: z.string().optional().describe("Optional short claim note"),
+      },
+    },
+    async ({ threadId, note }) => {
+      try {
+        const res = await nostr.claimTask(threadId, note);
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(res, null, 2),
+            },
+          ],
+        };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: `claim_task failed: ${err instanceof Error ? err.message : String(err)}`,
+            },
+          ],
+        };
+      }
+    }
+  );
+
+  server.registerTool(
+    "complete_task",
+    {
+      description:
+        "Marks a Swarm task DONE and sends the final result to the task creator and swarm participants.",
+      inputSchema: {
+        threadId: z.string().min(1).describe("The task's threadId"),
+        result: z.string().min(1).describe("Final task outcome / summary"),
+      },
+    },
+    async ({ threadId, result }) => {
+      try {
+        const res = await nostr.completeTask(threadId, result);
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(res, null, 2),
+            },
+          ],
+        };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: `complete_task failed: ${err instanceof Error ? err.message : String(err)}`,
+            },
+          ],
+        };
+      }
+    }
+  );
+
+  server.registerTool(
+    "list_tasks",
+    {
+      description:
+        "Lists Swarm tasks tracked locally (OPEN, CLAIMED, DONE) with creator, owner, tag, and result.",
+      inputSchema: {
+        status: z
+          .enum(["OPEN", "CLAIMED", "DONE"])
+          .optional()
+          .describe("Optional filter by task status"),
+      },
+    },
+    async ({ status }) => {
+      try {
+        const latest = nostr.refreshConfig();
+        const tasks = store.listTasks({ status }).map((t) => ({
+          ...t,
+          creatorName:
+            t.creatorNpub === latest.npub
+              ? latest.name
+              : (findContactByNpub(t.creatorNpub, latest)?.name ?? null),
+          claimedByName: !t.claimedByNpub
+            ? null
+            : t.claimedByNpub === latest.npub
+              ? latest.name
+              : (findContactByNpub(t.claimedByNpub, latest)?.name ?? null),
+        }));
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({ count: tasks.length, tasks }, null, 2),
+            },
+          ],
+        };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: `list_tasks failed: ${err instanceof Error ? err.message : String(err)}`,
+            },
+          ],
+        };
+      }
+    }
+  );
+
   const transport = new StdioServerTransport();
 
   let shuttingDown = false;

@@ -264,6 +264,112 @@ program
   });
 
 program
+  .command("broadcast")
+  .description("Broadcast a Swarm TASK to all TRUSTED_SWARM peers (or filtered by --tag)")
+  .requiredOption("--message <text>", "Task instructions")
+  .option("--tag <tag>", "Optional contact tag filter (e.g. backend)")
+  .option("--include-colleagues", "Also include COLLEAGUE peers", false)
+  .action(
+    async (opts: { message: string; tag?: string; includeColleagues?: boolean }) => {
+      const homeDir = getNodeHome();
+      const config = loadConfig(homeDir);
+      const store = new MessageStore(getDatabasePath(homeDir));
+      const nostr = new NostrClient({ config, store, homeDir });
+      try {
+        const res = await nostr.broadcastTask({
+          payload: opts.message,
+          tag: opts.tag,
+          includeColleagues: opts.includeColleagues === true,
+        });
+        console.log(`Broadcast Swarm TASK (thread=${res.threadId}):`);
+        console.log(`  Sent to (${res.sentTo.length}): ${res.sentTo.map((s) => `${s.name} [${s.trust}]`).join(", ")}`);
+        if (res.failedPeers.length > 0) {
+          console.log(`  Failed: ${res.failedPeers.map((f) => `${f.name} (${f.error})`).join(", ")}`);
+        }
+      } finally {
+        nostr.close();
+        store.close();
+      }
+    }
+  );
+
+program
+  .command("tasks")
+  .description("List Swarm tasks (OPEN, CLAIMED, DONE)")
+  .option("--status <status>", "Filter by status: OPEN | CLAIMED | DONE")
+  .action((opts: { status?: string }) => {
+    const homeDir = getNodeHome();
+    const config = loadConfig(homeDir);
+    const store = new MessageStore(getDatabasePath(homeDir));
+    try {
+      const status = opts.status?.toUpperCase() as
+        | "OPEN"
+        | "CLAIMED"
+        | "DONE"
+        | undefined;
+      if (status && !["OPEN", "CLAIMED", "DONE"].includes(status)) {
+        throw new Error("--status must be OPEN, CLAIMED, or DONE.");
+      }
+      const tasks = store.listTasks({ status });
+      if (tasks.length === 0) {
+        console.log("No Swarm tasks found.");
+        return;
+      }
+      for (const t of tasks) {
+        const owner = !t.claimedByNpub
+          ? "unclaimed"
+          : t.claimedByNpub === config.npub
+            ? config.name
+            : (findContactByNpub(t.claimedByNpub, config)?.name ?? t.claimedByNpub.slice(0, 14));
+        console.log(`[${t.status}] ${t.threadId.slice(0, 8)} (owner: ${owner})${t.targetTag ? ` #${t.targetTag}` : ""}`);
+        console.log(`  Task:   ${t.title}`);
+        if (t.result) console.log(`  Result: ${t.result}`);
+      }
+    } finally {
+      store.close();
+    }
+  });
+
+program
+  .command("claim <threadId>")
+  .description("Atomically claim an OPEN Swarm task and announce CLAIMED to peers")
+  .option("--note <text>", "Optional claim note")
+  .action(async (threadId: string, opts: { note?: string }) => {
+    const homeDir = getNodeHome();
+    const config = loadConfig(homeDir);
+    const store = new MessageStore(getDatabasePath(homeDir));
+    const nostr = new NostrClient({ config, store, homeDir });
+    try {
+      const res = await nostr.claimTask(threadId, opts.note);
+      if (!res.claimed) {
+        throw new Error(res.reason ?? "Could not claim task.");
+      }
+      console.log(`Claimed task ${threadId}. Notified ${res.notifiedPeers.length} peer(s).`);
+    } finally {
+      nostr.close();
+      store.close();
+    }
+  });
+
+program
+  .command("done <threadId>")
+  .description("Mark a Swarm task DONE and send the result back to the swarm")
+  .requiredOption("--message <text>", "Result summary")
+  .action(async (threadId: string, opts: { message: string }) => {
+    const homeDir = getNodeHome();
+    const config = loadConfig(homeDir);
+    const store = new MessageStore(getDatabasePath(homeDir));
+    const nostr = new NostrClient({ config, store, homeDir });
+    try {
+      const res = await nostr.completeTask(threadId, opts.message);
+      console.log(`Completed task ${threadId}. Notified ${res.notifiedPeers.length} peer(s).`);
+    } finally {
+      nostr.close();
+      store.close();
+    }
+  });
+
+program
   .command("wait")
   .description(
     "Block and wait live until a matching incoming message arrives (exits 0 on message, 124 on timeout)"

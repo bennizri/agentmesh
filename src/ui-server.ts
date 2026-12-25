@@ -334,6 +334,18 @@ export async function startUiServer(
       relayStatus: nostr.getRelayStatus(),
       security: latest.security,
       health: store.getHealthSummary(),
+      tasks: store.listTasks({ limit: 50 }).map((t) => ({
+        ...t,
+        creatorName:
+          t.creatorNpub === latest.npub
+            ? latest.name
+            : (latest.contacts.find((c) => c.npub === t.creatorNpub)?.name ?? null),
+        claimedByName: !t.claimedByNpub
+          ? null
+          : t.claimedByNpub === latest.npub
+            ? latest.name
+            : (latest.contacts.find((c) => c.npub === t.claimedByNpub)?.name ?? null),
+      })),
       contacts,
       activeInvites: listActiveInvites(homeDir),
       quarantinedPendingCount: store.getQuarantinedCount(),
@@ -632,6 +644,60 @@ export async function startUiServer(
           threadId,
         });
         broadcast("state_changed", { reason: "message_sent" });
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/swarm/broadcast") {
+        const body = await readJsonBody(req);
+        const payload = typeof body.payload === "string" ? body.payload.trim() : "";
+        if (!payload) {
+          sendJson(res, 400, { error: "Field 'payload' is required." });
+          return;
+        }
+        const tag =
+          typeof body.tag === "string" && body.tag.trim()
+            ? body.tag.trim()
+            : undefined;
+        const result = await nostr.broadcastTask({
+          payload,
+          tag,
+          includeColleagues: body.includeColleagues === true,
+        });
+        broadcast("state_changed", { reason: "swarm_broadcast" });
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (
+        method === "POST" &&
+        pathname.startsWith("/api/swarm/tasks/") &&
+        pathname.endsWith("/claim")
+      ) {
+        const threadId = decodeURIComponent(
+          pathname.slice("/api/swarm/tasks/".length, -"/claim".length)
+        );
+        const result = await nostr.claimTask(threadId);
+        broadcast("state_changed", { reason: "swarm_claimed" });
+        sendJson(res, result.claimed ? 200 : 409, result);
+        return;
+      }
+
+      if (
+        method === "POST" &&
+        pathname.startsWith("/api/swarm/tasks/") &&
+        pathname.endsWith("/done")
+      ) {
+        const threadId = decodeURIComponent(
+          pathname.slice("/api/swarm/tasks/".length, -"/done".length)
+        );
+        const body = await readJsonBody(req);
+        const resultText =
+          typeof body.result === "string" && body.result.trim()
+            ? body.result.trim()
+            : "Completed";
+        const result = await nostr.completeTask(threadId, resultText);
+        broadcast("state_changed", { reason: "swarm_done" });
         sendJson(res, 200, result);
         return;
       }
