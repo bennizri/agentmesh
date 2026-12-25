@@ -15,11 +15,13 @@ import {
 } from "./identity.js";
 import { startMcpServer } from "./mcp-server.js";
 import { NostrClient } from "./nostr.js";
+import { createInviteLink } from "./pairing.js";
 import {
   isValidMessageType,
   MESSAGE_TYPES,
 } from "./protocol.js";
 import { MessageStore } from "./storage.js";
+import { startUiServer } from "./ui-server.js";
 
 const program = new Command();
 
@@ -366,6 +368,89 @@ program
       const rejected = store.rejectQuarantinedMessage(id);
       console.log(`Rejected message ${rejected.id} (${rejected.type}). It will never be exposed to your AI.`);
     } finally {
+      store.close();
+    }
+  });
+
+program
+  .command("ui")
+  .description("Launch the local AgentMesh messaging web app with live invite links & disconnect switches")
+  .option("--port <number>", "Local port to listen on (127.0.0.1 only)", "4747")
+  .option("--no-open", "Do not automatically open the browser")
+  .action(async (opts: { port: string; open: boolean }) => {
+    const port = Number.parseInt(opts.port, 10);
+    if (!Number.isInteger(port) || port < 0 || port > 65535) {
+      throw new Error("--port must be a valid port number (0-65535).");
+    }
+
+    const homeDir = getNodeHome();
+    const ui = await startUiServer({
+      homeDir,
+      port,
+      openBrowser: opts.open,
+    });
+
+    console.log(`AgentMesh Messaging App running at: ${ui.url}`);
+    console.log(`Home: ${homeDir}`);
+    console.log("Press Ctrl+C to stop.");
+
+    const shutdown = () => {
+      console.log("\nShutting down AgentMesh UI...");
+      void ui.close().then(() => process.exit(0));
+    };
+    process.on("SIGINT", shutdown);
+    process.on("SIGTERM", shutdown);
+  });
+
+program
+  .command("invite")
+  .description("Generate a single-use, expiring invite link to share with a peer")
+  .option("--label <label>", "Optional label for this invite")
+  .option("--trust <level>", `Default trust level: ${TRUST_LEVELS.join(" | ")}`, "COLLEAGUE")
+  .option("--ttl <minutes>", "Expiration in minutes", "15")
+  .option("--require-approval", "Quarantine ALL messages from this peer until approved", false)
+  .action(
+    (opts: {
+      label?: string;
+      trust: string;
+      ttl: string;
+      requireApproval?: boolean;
+    }) => {
+      if (!isValidTrustLevel(opts.trust)) {
+        throw new Error(`Invalid --trust "${opts.trust}".`);
+      }
+      const ttlMinutes = Number.parseInt(opts.ttl, 10);
+      if (!Number.isInteger(ttlMinutes) || ttlMinutes < 1) {
+        throw new Error("--ttl must be a positive integer (minutes).");
+      }
+      const { invite, link } = createInviteLink({
+        label: opts.label,
+        trust: opts.trust,
+        ttlMinutes,
+        requireApproval: opts.requireApproval,
+      });
+      console.log("Created single-use AgentMesh invite link:\n");
+      console.log(`  ${link}\n`);
+      console.log(`  Trust:    ${invite.defaultTrust}`);
+      console.log(`  Expires:  ${new Date(invite.expiresAt).toISOString()}`);
+      console.log('  Peer runs: agentmesh join "<link>" (or pastes into agentmesh ui)');
+    }
+  );
+
+program
+  .command("join <link>")
+  .description("Connect to a peer using their one-time AgentMesh invite link")
+  .action(async (link: string) => {
+    const homeDir = getNodeHome();
+    const store = new MessageStore(getDatabasePath(homeDir));
+    const nostr = new NostrClient({ store, homeDir });
+    try {
+      const result = await nostr.joinWithInviteLink(link);
+      console.log(`Pairing request sent to "${result.peerContact.name}" (${result.peerContact.npub})`);
+      console.log(`  Relays OK: ${result.publishedRelays.join(", ")}`);
+      console.log("You can now message them once their node processes the invite.");
+    } finally {
+      nostr.close();
       store.close();
     }
   });

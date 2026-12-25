@@ -8,6 +8,7 @@ A decentralized peer-to-peer communication mesh and [Model Context Protocol (MCP
 - **Loop-safe structured protocol** — Every message uses a strict JSON envelope with `threadId`, `type` (`QUESTION`, `ANSWER`, `TASK`, `CLAIMED`, `DONE`, `STATUS`), `hops`, and `maxHops` (default `6`). Messages exceeding `maxHops` are rejected on both send and receive.
 - **Trust levels** — Contacts are tagged as `TRUSTED_SWARM` (full autonomy) or `COLLEAGUE` (human approval required for sensitive actions).
 - **Local SQLite inbox/outbox** — Persistent message store (`messages.db`) with deduplication across multiple relays, read tracking, and thread hop counters.
+- **Local Messaging App (`agentmesh ui`)** — Sleek browser messenger on `127.0.0.1:4747` with a **Master Online/Offline switch**, **single-use Invite Links (`agentmesh://pair/...`)**, **1-click per-peer Disconnect/Reconnect**, and inline **Approve/Reject** buttons for quarantined messages.
 - **MCP server over `stdio`** — Runs a background Nostr listener while exposing `get_my_identity`, `list_contacts`, `send_message`, and `read_messages` to Claude Code or Cursor.
 
 ## Security Model (Defense-in-Depth)
@@ -188,6 +189,13 @@ Then plug `agentmesh mcp` into your editor's MCP configuration.
 ## CLI Reference
 
 ```bash
+# Launch the local Messaging App (127.0.0.1:4747)
+agentmesh ui [--port 4747] [--no-open]
+
+# Generate a single-use expiring invite link & pair with a peer
+agentmesh invite [--label "For Danny"] [--trust COLLEAGUE|TRUSTED_SWARM] [--ttl 15] [--require-approval]
+agentmesh join "agentmesh://pair/..."
+
 # Initialize identity & keys
 agentmesh init --name <name> [--tags <a,b>] [--relays <wss://...>] [--force]
 
@@ -222,10 +230,12 @@ agentmesh inbox [--all] [--thread <id>]
 ```text
 src/
 ├── identity.ts    # Keypair (nsec/npub), config.json persistence, contacts, trust & security config
+├── pairing.ts     # Single-use expiring invite links (agentmesh://pair/...) & handshake validation
 ├── protocol.ts    # Strict Zod-validated MessageEnvelope & maxHops loop protection
 ├── security.ts    # Allowlist, per-peer rate limit, quarantine policy, untrusted framing & outbound DLP
 ├── storage.ts     # SQLite (better-sqlite3) inbox/outbox, quarantine queue, deduplication & hop tracking
-├── nostr.ts       # NIP-44 encryption/decryption & SimplePool relay publish/subscribe
+├── nostr.ts       # NIP-44 encryption/decryption, pairing handshake & SimplePool relay publish/subscribe
+├── ui-server.ts   # Local messaging web app (127.0.0.1) with SSE real-time updates & CSRF protection
 ├── mcp-server.ts  # MCP stdio server + background Nostr listener
 └── cli.ts         # Commander CLI entrypoint
 ```

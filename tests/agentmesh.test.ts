@@ -25,6 +25,7 @@ import {
 } from "../src/protocol.js";
 import { PeerRateLimiter, scanForSecrets } from "../src/security.js";
 import { MessageStore } from "../src/storage.js";
+import { startUiServer } from "../src/ui-server.js";
 
 /**
  * Minimal in-memory NIP-01 Nostr relay for deterministic local integration testing.
@@ -595,6 +596,123 @@ describe("agentmesh MVP", () => {
       storeVictim.close();
       storeColleague.close();
       storeStranger.close();
+    }
+  });
+
+  it("pairs two nodes via a single-use invite link and supports live UI server toggles", async () => {
+    const homeHost = path.join(tmpRoot, "ui-host");
+    const homeGuest = path.join(tmpRoot, "ui-guest");
+
+    initIdentity({ name: "ben-mac", tags: ["host"], relays: [relay.url], homeDir: homeHost });
+    const cfgGuest = initIdentity({ name: "danny-mac", tags: ["guest"], relays: [relay.url], homeDir: homeGuest });
+
+    const uiHost = await startUiServer({ homeDir: homeHost, port: 0, openBrowser: false });
+    const uiGuest = await startUiServer({ homeDir: homeGuest, port: 0, openBrowser: false });
+
+    const hostApi = async (p: string, init?: RequestInit) => {
+      const res = await fetch(`${uiHost.url}${p}`, {
+        ...init,
+        headers: {
+          "Content-Type": "application/json",
+          "X-AgentMesh-Token": uiHost.apiToken,
+          ...(init?.headers ?? {}),
+        },
+      });
+      return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+    };
+
+    const guestApi = async (p: string, init?: RequestInit) => {
+      const res = await fetch(`${uiGuest.url}${p}`, {
+        ...init,
+        headers: {
+          "Content-Type": "application/json",
+          "X-AgentMesh-Token": uiGuest.apiToken,
+          ...(init?.headers ?? {}),
+        },
+      });
+      return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+    };
+
+    try {
+      // CSRF protection: request without token is rejected with 401
+      const unauth = await fetch(`${uiHost.url}/api/state`);
+      assert.equal(unauth.status, 401);
+
+      // 1. Host creates a single-use COLLEAGUE invite link
+      const invRes = await hostApi("/api/invites", {
+        method: "POST",
+        body: JSON.stringify({ label: "For Danny", trust: "COLLEAGUE", ttlMinutes: 15 }),
+      });
+      assert.equal(invRes.status, 201);
+      const link = String(invRes.body.link);
+      assert.ok(link.startsWith("agentmesh://pair/"));
+
+      await new Promise((r) => setTimeout(r, 100));
+
+      // 2. Guest joins using the invite link
+      const joinRes = await guestApi("/api/pair", {
+        method: "POST",
+        body: JSON.stringify({ link }),
+      });
+      assert.equal(joinRes.status, 200);
+
+      // Wait briefly for host to receive PAIR_REQUEST over relay & auto-add guest
+      await new Promise((r) => setTimeout(r, 250));
+
+      const hostState = await hostApi("/api/state");
+      const contacts = hostState.body.contacts as Array<{ name: string; npub: string; trust: string; blocked: boolean }>;
+      assert.equal(contacts.length, 1);
+      assert.equal(contacts[0]?.name, "danny-mac");
+      assert.equal(contacts[0]?.npub, cfgGuest.npub);
+      assert.equal(contacts[0]?.trust, "COLLEAGUE");
+      assert.equal(contacts[0]?.blocked, false);
+
+      // Invite was single-use -> no active invites remain
+      assert.equal((hostState.body.activeInvites as unknown[]).length, 0);
+
+      // 3. Guest sends a TASK -> quarantined on Host -> Host approves via UI API
+      const sendTask = await guestApi("/api/send", {
+        method: "POST",
+        body: JSON.stringify({ to: "ben-mac", type: "TASK", payload: "Check build logs" }),
+      });
+      assert.equal(sendTask.status, 200);
+      await new Promise((r) => setTimeout(r, 250));
+
+      const convBefore = await hostApi(`/api/messages/${encodeURIComponent(cfgGuest.npub)}`);
+      const msgsBefore = convBefore.body.messages as Array<{ id: string; status: string }>;
+      assert.equal(msgsBefore.length, 1);
+      assert.equal(msgsBefore[0]?.status, "quarantined");
+
+      const approveRes = await hostApi(
+        `/api/quarantine/${encodeURIComponent(msgsBefore[0]!.id)}/approve`,
+        { method: "POST" }
+      );
+      assert.equal(approveRes.status, 200);
+
+      // 4. 1-Click Peer Disconnect via UI API
+      const discRes = await hostApi(`/api/contacts/${encodeURIComponent(cfgGuest.npub)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ blocked: true }),
+      });
+      assert.equal(discRes.status, 200);
+      assert.equal((discRes.body.contact as { blocked: boolean }).blocked, true);
+
+      // 5. Master Offline Toggle via UI API blocks sending
+      const offRes = await hostApi("/api/connection", {
+        method: "POST",
+        body: JSON.stringify({ enabled: false }),
+      });
+      assert.equal(offRes.status, 200);
+      assert.equal(offRes.body.connectionEnabled, false);
+
+      const sendWhileOff = await hostApi("/api/send", {
+        method: "POST",
+        body: JSON.stringify({ to: cfgGuest.npub, type: "STATUS", payload: "ping" }),
+      });
+      assert.equal(sendWhileOff.status, 400);
+    } finally {
+      await uiHost.close();
+      await uiGuest.close();
     }
   });
 });

@@ -8,12 +8,14 @@ export const TRUST_LEVELS = ["TRUSTED_SWARM", "COLLEAGUE"] as const;
 export type TrustLevel = (typeof TRUST_LEVELS)[number];
 
 export const DEFAULT_RELAYS: readonly string[] = [
-  "wss://relay.damus.io",
   "wss://nos.lol",
-  "wss://relay.nostr.band",
+  "wss://relay.damus.io",
+  "wss://relay.primal.net",
 ];
 
 export interface SecurityConfig {
+  /** Master online/offline toggle for the whole node (default: true). */
+  connectionEnabled: boolean;
   /** Strict allowlist: drop messages from npubs not in contacts (default: false). */
   allowUnknownSenders: boolean;
   /** Scan outbound payloads for secrets/tokens before encrypting (default: true). */
@@ -25,11 +27,24 @@ export interface SecurityConfig {
 }
 
 export const DEFAULT_SECURITY_CONFIG: Readonly<SecurityConfig> = {
+  connectionEnabled: true,
   allowUnknownSenders: false,
   enableOutboundDlp: true,
   maxMessagesPerMinutePerPeer: 20,
   quarantineColleagueTasks: true,
 };
+
+export interface PendingInvite {
+  code: string;
+  label?: string;
+  defaultTrust: TrustLevel;
+  requireApproval: boolean;
+  createdAt: number;
+  expiresAt: number;
+  usedByNpub?: string;
+  usedAt?: number;
+  revoked?: boolean;
+}
 
 export interface Contact {
   name: string;
@@ -49,6 +64,7 @@ export interface NodeConfig {
   nsec: string;
   npub: string;
   contacts: Contact[];
+  invites: PendingInvite[];
   security: SecurityConfig;
   createdAt: number;
 }
@@ -196,6 +212,10 @@ export function loadConfig(homeDir: string = getNodeHome()): NodeConfig {
 
   const rawSecurity = (cfg.security ?? {}) as Partial<SecurityConfig>;
   const security: SecurityConfig = {
+    connectionEnabled:
+      typeof rawSecurity.connectionEnabled === "boolean"
+        ? rawSecurity.connectionEnabled
+        : DEFAULT_SECURITY_CONFIG.connectionEnabled,
     allowUnknownSenders:
       typeof rawSecurity.allowUnknownSenders === "boolean"
         ? rawSecurity.allowUnknownSenders
@@ -232,6 +252,21 @@ export function loadConfig(homeDir: string = getNodeHome()): NodeConfig {
           requireApproval: c.requireApproval === true,
           addedAt: typeof c.addedAt === "number" ? c.addedAt : Date.now(),
         }))
+      : [],
+    invites: Array.isArray(cfg.invites)
+      ? cfg.invites
+          .filter((i): i is PendingInvite => Boolean(i && typeof i.code === "string"))
+          .map((i) => ({
+            code: i.code,
+            label: typeof i.label === "string" ? i.label : undefined,
+            defaultTrust: isValidTrustLevel(i.defaultTrust) ? i.defaultTrust : "COLLEAGUE",
+            requireApproval: i.requireApproval === true,
+            createdAt: typeof i.createdAt === "number" ? i.createdAt : Date.now(),
+            expiresAt: typeof i.expiresAt === "number" ? i.expiresAt : Date.now(),
+            usedByNpub: typeof i.usedByNpub === "string" ? i.usedByNpub : undefined,
+            usedAt: typeof i.usedAt === "number" ? i.usedAt : undefined,
+            revoked: i.revoked === true,
+          }))
       : [],
     security,
     createdAt: typeof cfg.createdAt === "number" ? cfg.createdAt : Date.now(),
@@ -284,6 +319,7 @@ export function initIdentity(options: InitIdentityOptions): NodeConfig {
     nsec,
     npub,
     contacts: [],
+    invites: [],
     security: { ...DEFAULT_SECURITY_CONFIG },
     createdAt: Date.now(),
   };
@@ -360,18 +396,71 @@ export function setContactBlocked(
   blocked: boolean,
   homeDir: string = getNodeHome()
 ): Contact {
+  return updateContact(nameOrNpub, { blocked }, homeDir);
+}
+
+export function updateContact(
+  nameOrNpub: string,
+  patch: {
+    blocked?: boolean;
+    requireApproval?: boolean;
+    trust?: TrustLevel;
+    name?: string;
+  },
+  homeDir: string = getNodeHome()
+): Contact {
   const config = loadConfig(homeDir);
   const target = nameOrNpub.trim();
   const contact = config.contacts.find(
-    (c) =>
-      c.npub === target || c.name.toLowerCase() === target.toLowerCase()
+    (c) => c.npub === target || c.name.toLowerCase() === target.toLowerCase()
   );
   if (!contact) {
     throw new Error(`Contact "${nameOrNpub}" not found.`);
   }
-  contact.blocked = blocked;
+  if (typeof patch.blocked === "boolean") {
+    contact.blocked = patch.blocked;
+  }
+  if (typeof patch.requireApproval === "boolean") {
+    contact.requireApproval = patch.requireApproval;
+  }
+  if (patch.trust !== undefined) {
+    if (!isValidTrustLevel(patch.trust)) {
+      throw new Error(`Invalid trust level "${String(patch.trust)}".`);
+    }
+    contact.trust = patch.trust;
+  }
+  if (patch.name !== undefined && patch.name.trim().length > 0) {
+    contact.name = patch.name.trim();
+  }
   saveConfig(config, homeDir);
   return contact;
+}
+
+export function removeContact(
+  nameOrNpub: string,
+  homeDir: string = getNodeHome()
+): Contact {
+  const config = loadConfig(homeDir);
+  const target = nameOrNpub.trim();
+  const idx = config.contacts.findIndex(
+    (c) => c.npub === target || c.name.toLowerCase() === target.toLowerCase()
+  );
+  if (idx < 0) {
+    throw new Error(`Contact "${nameOrNpub}" not found.`);
+  }
+  const [removed] = config.contacts.splice(idx, 1);
+  saveConfig(config, homeDir);
+  return removed!;
+}
+
+export function setConnectionEnabled(
+  enabled: boolean,
+  homeDir: string = getNodeHome()
+): NodeConfig {
+  const config = loadConfig(homeDir);
+  config.security.connectionEnabled = enabled;
+  saveConfig(config, homeDir);
+  return config;
 }
 
 export function findContactByNpub(

@@ -8,15 +8,26 @@ import {
   type SubCloser,
 } from "nostr-tools/pool";
 import {
+  addContact,
+  decodeNpub,
   findContactByNpub,
   getKeypair,
   getNodeHome,
   loadConfig,
   resolveRecipient,
+  saveConfig,
   type Contact,
   type Keypair,
   type NodeConfig,
+  type PendingInvite,
 } from "./identity.js";
+import {
+  consumeValidInvite,
+  hasActiveInvites,
+  PairHandshakeSchema,
+  parseInviteLink,
+  type PairHandshakeMessage,
+} from "./pairing.js";
 import {
   createEnvelope,
   parseAndValidateEnvelope,
@@ -58,6 +69,13 @@ useWebSocketImplementation(SafeWebSocket);
  */
 export const AGENT_MESSAGE_KIND = 4414;
 
+/**
+ * Dedicated regular Nostr event kind for one-time Invite Link pairing handshakes
+ * (PAIR_REQUEST / PAIR_ACCEPTED). Separated from AGENT_MESSAGE_KIND so regular
+ * messaging stays strictly allowlist-only.
+ */
+export const AGENT_PAIR_KIND = 4415;
+
 export interface SendMessageParams {
   to: string;
   type: MessageType;
@@ -84,9 +102,11 @@ export interface SubscribeHandlers {
     code: string,
     reason: string
   ) => void;
+  onPeerPaired?: (contact: Contact, invite: PendingInvite) => void;
+  onPairAccepted?: (contact: Contact) => void;
   onDropped?: (
     senderNpub: string,
-    code: "UNKNOWN_SENDER" | "CONTACT_BLOCKED" | "RATE_LIMITED",
+    code: "UNKNOWN_SENDER" | "CONTACT_BLOCKED" | "RATE_LIMITED" | "NODE_OFFLINE",
     reason: string,
     eventId: string
   ) => void;
@@ -99,6 +119,13 @@ export interface SubscribeHandlers {
   onError?: (error: Error, eventId?: string) => void;
   onEose?: () => void;
   sinceSeconds?: number;
+}
+
+export interface JoinInviteResult {
+  peerContact: Contact;
+  eventId: string;
+  publishedRelays: string[];
+  failedRelays: Array<{ relay: string; error: string }>;
 }
 
 function withTimeout<T>(
@@ -131,7 +158,9 @@ export class NostrClient {
   private readonly store: MessageStore;
   private readonly pool: SimplePool;
   private readonly rateLimiter: PeerRateLimiter;
+  private readonly seenPairEvents = new Set<string>();
   private activeSub: SubCloser | null = null;
+  private lastHandlers: SubscribeHandlers | null = null;
 
   constructor(options: {
     config?: NodeConfig;
@@ -172,6 +201,11 @@ export class NostrClient {
 
   async sendMessage(params: SendMessageParams): Promise<SendMessageResult> {
     const config = this.refreshConfig();
+    if (!config.security.connectionEnabled) {
+      throw new Error(
+        "AgentMesh node is currently OFFLINE (disconnected). Turn connection back ON to send messages."
+      );
+    }
     if (config.relays.length === 0) {
       throw new Error("No Nostr relays configured in config.json.");
     }
@@ -288,7 +322,167 @@ export class NostrClient {
     };
   }
 
+  async joinWithInviteLink(
+    rawLink: string,
+    publishTimeoutMs: number = 10_000
+  ): Promise<JoinInviteResult> {
+    const config = this.refreshConfig();
+    if (!config.security.connectionEnabled) {
+      throw new Error(
+        "AgentMesh node is currently OFFLINE. Turn connection ON before joining an invite link."
+      );
+    }
+
+    const invite = parseInviteLink(rawLink);
+    if (invite.npub === this.keypair.npub) {
+      throw new Error("Cannot pair with your own node's invite link.");
+    }
+
+    // Merge any relays from the invite so both peers share at least one relay
+    const mergedRelays = Array.from(new Set([...config.relays, ...invite.relays]));
+    if (mergedRelays.length !== config.relays.length) {
+      config.relays = mergedRelays;
+      saveConfig(config, this.homeDir);
+    }
+
+    const peerContact = addContact({
+      name: invite.name,
+      npub: invite.npub,
+      trust: "COLLEAGUE",
+      tags: invite.tags,
+      homeDir: this.homeDir,
+    });
+    this.refreshConfig();
+
+    const peerPubkeyHex = decodeNpub(invite.npub);
+    const handshake: PairHandshakeMessage = {
+      type: "PAIR_REQUEST",
+      code: invite.code,
+      npub: this.keypair.npub,
+      name: config.name,
+      tags: config.tags,
+      timestamp: Date.now(),
+    };
+
+    const { eventId, publishedRelays, failedRelays } = await this.publishPairEvent(
+      peerPubkeyHex,
+      handshake,
+      mergedRelays,
+      publishTimeoutMs
+    );
+
+    if (publishedRelays.length === 0) {
+      const details = failedRelays
+        .map((f) => `${f.relay}: ${f.error}`)
+        .join("; ");
+      throw new Error(`Failed to send pairing request to any relay (${details})`);
+    }
+
+    return {
+      peerContact,
+      eventId,
+      publishedRelays,
+      failedRelays,
+    };
+  }
+
+  private async publishPairEvent(
+    recipientPubkeyHex: string,
+    handshake: PairHandshakeMessage,
+    relays: string[],
+    timeoutMs: number = 10_000
+  ): Promise<{
+    eventId: string;
+    publishedRelays: string[];
+    failedRelays: Array<{ relay: string; error: string }>;
+  }> {
+    const conversationKey = nip44.v2.utils.getConversationKey(
+      this.keypair.secretKey,
+      recipientPubkeyHex
+    );
+    const ciphertext = nip44.v2.encrypt(
+      JSON.stringify(handshake),
+      conversationKey
+    );
+
+    const event = finalizeEvent(
+      {
+        kind: AGENT_PAIR_KIND,
+        created_at: Math.floor(Date.now() / 1000),
+        tags: [
+          ["p", recipientPubkeyHex],
+          ["t", "agentmesh-pair"],
+        ],
+        content: ciphertext,
+      },
+      this.keypair.secretKey
+    );
+    this.seenPairEvents.add(event.id);
+
+    const rawPromises = this.pool.publish(relays, event);
+    const settled = await Promise.allSettled(
+      rawPromises.map((p, idx) => {
+        const relayUrl = relays[idx] ?? `relay-${idx}`;
+        return withTimeout(p, timeoutMs, relayUrl).then(() => relayUrl);
+      })
+    );
+
+    const publishedRelays: string[] = [];
+    const failedRelays: Array<{ relay: string; error: string }> = [];
+    settled.forEach((outcome, idx) => {
+      const relayUrl = relays[idx] ?? `relay-${idx}`;
+      if (outcome.status === "fulfilled") {
+        publishedRelays.push(relayUrl);
+      } else {
+        failedRelays.push({
+          relay: relayUrl,
+          error:
+            outcome.reason instanceof Error
+              ? outcome.reason.message
+              : String(outcome.reason),
+        });
+      }
+    });
+
+    return { eventId: event.id, publishedRelays, failedRelays };
+  }
+
+  isSubscribed(): boolean {
+    return this.activeSub !== null;
+  }
+
+  pause(): void {
+    if (this.activeSub) {
+      this.activeSub.close("paused by user");
+      this.activeSub = null;
+    }
+    this.pool.close(this.config.relays);
+  }
+
+  resume(): SubCloser | null {
+    const config = this.refreshConfig();
+    if (!config.security.connectionEnabled) {
+      return null;
+    }
+    if (this.activeSub) {
+      return this.activeSub;
+    }
+    return this.subscribe(this.lastHandlers ?? {});
+  }
+
+  getRelayStatus(): Array<{ url: string; connected: boolean }> {
+    const config = this.refreshConfig();
+    const statusMap = this.pool.listConnectionStatus();
+    return config.relays.map((url) => {
+      const normalized = url.endsWith("/") ? url : `${url}/`;
+      const connected =
+        statusMap.get(url) === true || statusMap.get(normalized) === true;
+      return { url, connected };
+    });
+  }
+
   subscribe(handlers: SubscribeHandlers = {}): SubCloser {
+    this.lastHandlers = handlers;
     const config = this.refreshConfig();
     if (config.relays.length === 0) {
       throw new Error("No Nostr relays configured in config.json.");
@@ -308,13 +502,17 @@ export class NostrClient {
     const sub = this.pool.subscribeMany(
       config.relays,
       {
-        kinds: [AGENT_MESSAGE_KIND],
+        kinds: [AGENT_MESSAGE_KIND, AGENT_PAIR_KIND],
         "#p": [this.keypair.pubkeyHex],
         since,
       },
       {
         onevent: (event: Event) => {
-          this.handleIncomingEvent(event, handlers);
+          if (event.kind === AGENT_PAIR_KIND) {
+            void this.handleIncomingPairEvent(event, handlers);
+          } else {
+            this.handleIncomingEvent(event, handlers);
+          }
         },
         oneose: () => {
           handlers.onEose?.();
@@ -324,6 +522,134 @@ export class NostrClient {
 
     this.activeSub = sub;
     return sub;
+  }
+
+  private async handleIncomingPairEvent(
+    event: Event,
+    handlers: SubscribeHandlers = {}
+  ): Promise<void> {
+    try {
+      if (this.seenPairEvents.has(event.id)) {
+        return;
+      }
+      this.seenPairEvents.add(event.id);
+
+      const latestConfig = this.refreshConfig();
+      const senderNpub = nip19.npubEncode(event.pubkey);
+
+      if (!latestConfig.security.connectionEnabled) {
+        handlers.onDropped?.(
+          senderNpub,
+          "NODE_OFFLINE",
+          "Node is currently offline; ignoring pairing event.",
+          event.id
+        );
+        return;
+      }
+
+      if (!verifyEvent(event)) {
+        return;
+      }
+
+      const existingContact = findContactByNpub(senderNpub, latestConfig);
+      if (existingContact?.blocked) {
+        handlers.onDropped?.(
+          senderNpub,
+          "CONTACT_BLOCKED",
+          `Blocked contact "${existingContact.name}" attempted pairing.`,
+          event.id
+        );
+        return;
+      }
+
+      // Only decrypt pair events if we have an active invite OR the sender is already a contact (for PAIR_ACCEPTED)
+      if (!existingContact && !hasActiveInvites(this.homeDir)) {
+        return;
+      }
+
+      const rate = this.rateLimiter.checkAndRecord(
+        `pair:${senderNpub}`,
+        Math.min(10, latestConfig.security.maxMessagesPerMinutePerPeer)
+      );
+      if (!rate.allowed) {
+        return;
+      }
+
+      const conversationKey = nip44.v2.utils.getConversationKey(
+        this.keypair.secretKey,
+        event.pubkey
+      );
+
+      let plaintext: string;
+      try {
+        plaintext = nip44.v2.decrypt(event.content, conversationKey);
+      } catch {
+        return;
+      }
+
+      let parsedJson: unknown;
+      try {
+        parsedJson = JSON.parse(plaintext);
+      } catch {
+        return;
+      }
+
+      const parsed = PairHandshakeSchema.safeParse(parsedJson);
+      if (!parsed.success) {
+        return;
+      }
+
+      const handshake = parsed.data;
+      if (handshake.npub !== senderNpub) {
+        return;
+      }
+
+      if (handshake.type === "PAIR_REQUEST") {
+        const consumed = consumeValidInvite(
+          handshake.code,
+          senderNpub,
+          this.homeDir
+        );
+        if (!consumed) {
+          handlers.onDropped?.(
+            senderNpub,
+            "UNKNOWN_SENDER",
+            "Dropped PAIR_REQUEST with invalid, expired, or already-used invite code.",
+            event.id
+          );
+          return;
+        }
+
+        const pairedContact = addContact({
+          name: handshake.name,
+          npub: senderNpub,
+          trust: consumed.defaultTrust,
+          tags: handshake.tags,
+          requireApproval: consumed.requireApproval,
+          homeDir: this.homeDir,
+        });
+        this.refreshConfig();
+
+        // Send PAIR_ACCEPTED confirmation back to the joiner
+        const ack: PairHandshakeMessage = {
+          type: "PAIR_ACCEPTED",
+          code: handshake.code,
+          npub: this.keypair.npub,
+          name: latestConfig.name,
+          tags: latestConfig.tags,
+          timestamp: Date.now(),
+        };
+        await this.publishPairEvent(event.pubkey, ack, latestConfig.relays, 8_000);
+        handlers.onPeerPaired?.(pairedContact, consumed);
+      } else if (handshake.type === "PAIR_ACCEPTED" && existingContact) {
+        handlers.onPairAccepted?.(existingContact);
+      }
+    } catch (err) {
+      handlers.onError?.(
+        err instanceof Error ? err : new Error(String(err)),
+        event.id
+      );
+    }
   }
 
   /**
@@ -347,6 +673,17 @@ export class NostrClient {
 
       const senderNpub = nip19.npubEncode(event.pubkey);
       const latestConfig = this.refreshConfig();
+
+      if (!latestConfig.security.connectionEnabled) {
+        handlers.onDropped?.(
+          senderNpub,
+          "NODE_OFFLINE",
+          "Node is currently offline (disconnected).",
+          event.id
+        );
+        return;
+      }
+
       const senderContact = findContactByNpub(senderNpub, latestConfig);
 
       // Layer 1: Network-edge strict allowlist & blocklist BEFORE decrypting

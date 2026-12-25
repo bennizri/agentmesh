@@ -49,6 +49,17 @@ export interface ThreadState {
   lastMessageAt: number;
 }
 
+export interface PeerSummary {
+  peerNpub: string;
+  lastMessageAt: number;
+  lastPayload: string;
+  lastType: MessageType;
+  lastDirection: MessageDirection;
+  unreadCount: number;
+  quarantinedCount: number;
+  totalCount: number;
+}
+
 export interface ReadMessagesOptions {
   unreadOnly?: boolean;
   threadId?: string;
@@ -402,6 +413,67 @@ export class MessageStore {
       .prepare("SELECT * FROM messages WHERE id = ?")
       .get(row.id) as MessageRow;
     return rowToStoredMessage(updated);
+  }
+
+  /**
+   * Returns full human-viewable timeline with a peer (inbound + outbound +
+   * quarantined cards) for the local messaging UI. Does NOT mark messages as
+   * read so the local AI's MCP inbox unread state stays intact.
+   */
+  getConversationMessages(peerNpub: string, limit: number = 200): StoredMessage[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM messages
+         WHERE (from_npub = ? OR to_npub = ?)
+           AND status IN ('accepted', 'quarantined', 'rejected_max_hops')
+         ORDER BY timestamp ASC
+         LIMIT ?`
+      )
+      .all(peerNpub, peerNpub, limit) as MessageRow[];
+    return rows.map(rowToStoredMessage);
+  }
+
+  getPeerSummaries(): PeerSummary[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM messages
+         WHERE status IN ('accepted', 'quarantined')
+         ORDER BY timestamp ASC`
+      )
+      .all() as MessageRow[];
+
+    const byPeer = new Map<string, PeerSummary>();
+    for (const row of rows) {
+      const peerNpub = row.direction === "inbound" ? row.from_npub : row.to_npub;
+      const existing = byPeer.get(peerNpub);
+      const isUnread = row.direction === "inbound" && row.status === "accepted" && row.read === 0;
+      const isQuarantined = row.direction === "inbound" && row.status === "quarantined";
+
+      if (!existing) {
+        byPeer.set(peerNpub, {
+          peerNpub,
+          lastMessageAt: row.timestamp,
+          lastPayload: row.payload,
+          lastType: row.type,
+          lastDirection: row.direction,
+          unreadCount: isUnread ? 1 : 0,
+          quarantinedCount: isQuarantined ? 1 : 0,
+          totalCount: 1,
+        });
+      } else {
+        existing.totalCount += 1;
+        if (isUnread) existing.unreadCount += 1;
+        if (isQuarantined) existing.quarantinedCount += 1;
+        if (row.timestamp >= existing.lastMessageAt) {
+          existing.lastMessageAt = row.timestamp;
+          existing.lastPayload = row.payload;
+          existing.lastType = row.type;
+          existing.lastDirection = row.direction;
+        }
+      }
+    }
+
+    return Array.from(byPeer.values()).sort((a, b) => b.lastMessageAt - a.lastMessageAt);
   }
 
   close(): void {
