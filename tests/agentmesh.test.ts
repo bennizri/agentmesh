@@ -876,6 +876,11 @@ describe("agentmesh MVP", () => {
       const unauth = await fetch(`${uiHost.url}/api/state`);
       assert.equal(unauth.status, 401);
 
+      // Local offline jsQR vendor script is served cleanly
+      const jsqrRes = await fetch(`${uiHost.url}/vendor/jsqr.js`);
+      assert.equal(jsqrRes.status, 200);
+      assert.ok((await jsqrRes.text()).length > 1000);
+
       // 1. Host creates a single-use COLLEAGUE invite link
       const invRes = await hostApi("/api/invites", {
         method: "POST",

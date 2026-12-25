@@ -807,6 +807,30 @@ export class MessageStore {
     return row ? rowToAutopilotJob(row) : null;
   }
 
+  retryFailedAutopilotJob(messageId: string, now: number = Date.now()): AutopilotJob {
+    const row = this.db
+      .prepare("SELECT * FROM autopilot_jobs WHERE message_id = ?")
+      .get(messageId) as AutopilotJobRow | undefined;
+    if (!row) {
+      throw new Error(`Autopilot job "${messageId}" not found.`);
+    }
+    const nextState: AutopilotJobState = row.signed_event_json
+      ? "answered"
+      : "claimed";
+    this.db
+      .prepare(
+        `UPDATE autopilot_jobs
+         SET state = ?, attempts = 0, lease_until = ?, last_error = NULL, updated_at = ?
+         WHERE message_id = ?`
+      )
+      .run(nextState, now - 1, now, messageId);
+
+    const updated = this.db
+      .prepare("SELECT * FROM autopilot_jobs WHERE message_id = ?")
+      .get(messageId) as AutopilotJobRow;
+    return rowToAutopilotJob(updated);
+  }
+
   countAutopilotRepliesInWindow(
     peerNpub: string,
     windowMs: number = 86_400_000,

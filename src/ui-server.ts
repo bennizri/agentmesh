@@ -2,7 +2,21 @@ import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
+import { createRequire } from "node:module";
 import QRCode from "qrcode";
+
+const require = createRequire(import.meta.url);
+let cachedJsQrScript: string | null = null;
+function getJsQrScript(): string {
+  if (cachedJsQrScript !== null) return cachedJsQrScript;
+  try {
+    const resolved = require.resolve("jsqr/dist/jsQR.js");
+    cachedJsQrScript = fs.readFileSync(resolved, "utf-8");
+  } catch {
+    cachedJsQrScript = "";
+  }
+  return cachedJsQrScript;
+}
 import { AutopilotEngine, type AutopilotResponder } from "./autopilot.js";
 import {
   addContact,
@@ -309,6 +323,7 @@ export async function startUiServer(
       subscribed: nostr.isSubscribed(),
       relayStatus: nostr.getRelayStatus(),
       security: latest.security,
+      health: store.getHealthSummary(),
       contacts,
       activeInvites: listActiveInvites(homeDir),
       quarantinedPendingCount: store.getQuarantinedCount(),
@@ -329,6 +344,17 @@ export async function startUiServer(
           "Cache-Control": "no-store",
         });
         res.end(html);
+        return;
+      }
+
+      // Serve local offline QR decoder (no external CDN)
+      if (method === "GET" && pathname === "/vendor/jsqr.js") {
+        const script = getJsQrScript();
+        res.writeHead(200, {
+          "Content-Type": "application/javascript; charset=utf-8",
+          "Cache-Control": "public, max-age=86400",
+        });
+        res.end(script);
         return;
       }
 
@@ -409,6 +435,20 @@ export async function startUiServer(
         }
         broadcast("state_changed", { reason: "autopilot_toggled", enabled: body.enabled });
         sendJson(res, 200, buildStatePayload());
+        return;
+      }
+
+      if (
+        method === "POST" &&
+        pathname.startsWith("/api/autopilot/retry/")
+      ) {
+        const messageId = decodeURIComponent(
+          pathname.slice("/api/autopilot/retry/".length)
+        );
+        const job = store.retryFailedAutopilotJob(messageId);
+        autopilot.pollOnce(0);
+        broadcast("state_changed", { reason: "autopilot_retried" });
+        sendJson(res, 200, { job });
         return;
       }
 

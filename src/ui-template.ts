@@ -1094,6 +1094,89 @@ export function renderAppHtml(apiToken: string): string {
     gap: 8px;
   }
 
+  /* ── QR SCANNER & HEALTH DASHBOARD ─────────────────────── */
+  .scan-tabs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 4px;
+  }
+  .scan-tab {
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    padding: 8px 10px;
+    border-radius: 9px;
+    font-size: 12.5px;
+    color: var(--text-secondary);
+  }
+  .scan-tab.active {
+    background: var(--surface);
+    color: var(--text);
+    box-shadow: var(--shadow-sm);
+  }
+  .camera-box {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 4 / 3;
+    background: #0f172a;
+    border-radius: 14px;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .camera-box video {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .camera-reticle {
+    position: absolute;
+    width: 170px;
+    height: 170px;
+    border: 2.5px solid var(--emerald-bright);
+    border-radius: 18px;
+    box-shadow: 0 0 0 999px rgba(15, 23, 42, 0.42);
+    pointer-events: none;
+  }
+  .health-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .metric-tile {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 10px;
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .metric-val {
+    font-size: 18px;
+    font-weight: 800;
+    font-family: var(--mono);
+    color: var(--text);
+  }
+  .metric-lbl {
+    font-size: 11px;
+    color: var(--text-secondary);
+    font-weight: 600;
+  }
+  .health-section-title {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--text-secondary);
+    margin: 2px 0 -4px;
+  }
+
   /* ── TOAST ──────────────────────────────────────────────── */
   .toast {
     position: fixed;
@@ -1185,11 +1268,12 @@ export function renderAppHtml(apiToken: string): string {
       <div class="contact-list" id="contactList"></div>
 
       <div class="sidebar-footer">
-        <div class="relay-indicator" id="relayIndicator" title="לחץ לפרטי שרתי Nostr">
+        <div class="relay-indicator" id="relayIndicator" title="לחץ ללוח בריאות, תור AI ושרתי Nostr">
           <span class="pulse-dot" id="relayDot"></span>
           <span id="relaySummary">0/0 relays</span>
+          <span id="failedJobsBadge" class="pill pill-blocked" style="display:none;"></span>
         </div>
-        <span style="font-family:var(--mono);font-size:11px;color:var(--text-muted);">Allowlist · DLP</span>
+        <span style="font-family:var(--mono);font-size:11px;color:var(--text-muted);cursor:pointer;" id="btnHealthShortcut">בריאות ותור</span>
       </div>
     </aside>
 
@@ -1333,17 +1417,41 @@ export function renderAppHtml(apiToken: string): string {
   </div>
 </div>
 
-<!-- JOIN INVITE MODAL -->
+<!-- JOIN INVITE + CAMERA QR MODAL -->
 <div class="modal-backdrop" id="joinModal">
   <div class="modal">
     <div class="modal-head">
-      <h3>התחבר באמצעות קישור הזמנה</h3>
+      <h3>התחבר באמצעות קישור או QR</h3>
       <button class="btn-ghost btn-icon" id="btnCloseJoinX">✕</button>
     </div>
-    <div class="field">
+
+    <div class="scan-tabs">
+      <button type="button" class="scan-tab active" id="tabPasteLink">הדבק קישור</button>
+      <button type="button" class="scan-tab" id="tabScanQr">סרוק QR ממצלמה / תמונה</button>
+    </div>
+
+    <div id="joinPastePane" class="field">
       <label>הדבק קישור שקיבלת מחבר (<code>agentmesh://pair/...</code>)</label>
       <input id="joinLinkInput" type="text" dir="ltr" placeholder="agentmesh://pair/..." />
     </div>
+
+    <div id="joinScanPane" style="display:none;flex-direction:column;gap:10px;">
+      <div class="camera-box" id="cameraBox">
+        <video id="qrVideo" playsinline muted style="display:none;"></video>
+        <div class="camera-reticle" id="cameraReticle" style="display:none;"></div>
+        <div id="cameraPlaceholder" style="color:#cbd5e1;font-size:13px;text-align:center;padding:18px;line-height:1.5;">
+          לחץ "הפעל מצלמה" לסריקת QR מחבר,<br/>או העלה צילום מסך של QR.
+        </div>
+      </div>
+      <canvas id="qrCanvas" style="display:none;"></canvas>
+      <div style="display:flex;gap:8px;">
+        <button type="button" class="btn-primary" id="btnStartCamera" style="flex:1;">הפעל מצלמה</button>
+        <button type="button" id="btnUploadQr" style="flex:1;">העלה תמונת QR</button>
+        <input type="file" id="qrFileInput" accept="image/*" style="display:none;" />
+      </div>
+      <div id="scanStatus" style="font-size:12px;color:var(--text-secondary);text-align:center;"></div>
+    </div>
+
     <div id="joinError" style="color:var(--rose);font-size:12.5px;display:none;"></div>
     <div class="modal-footer">
       <button id="btnCloseJoin">ביטול</button>
@@ -1352,19 +1460,31 @@ export function renderAppHtml(apiToken: string): string {
   </div>
 </div>
 
-<!-- RELAYS MODAL -->
+<!-- HEALTH, AUTOPILOT QUEUE & RELAYS MODAL -->
 <div class="modal-backdrop" id="relaysModal">
-  <div class="modal" style="max-width:420px;">
+  <div class="modal" style="max-width:500px;">
     <div class="modal-head">
-      <h3>שרתי Nostr Relays</h3>
+      <h3>בריאות הצומת, תור AI ו-Relays</h3>
       <button class="btn-ghost btn-icon" id="btnCloseRelays">✕</button>
     </div>
-    <div id="relaysList" style="display:flex;flex-direction:column;gap:8px;"></div>
+
+    <div class="health-grid" id="healthMetrics"></div>
+
+    <div class="invite-item" id="healthQuotaRow" style="font-size:12px;"></div>
+
+    <div id="healthFailuresSection" style="display:none;flex-direction:column;gap:7px;">
+      <div class="health-section-title" style="color:var(--rose);">כשלי Autopilot אחרונים:</div>
+      <div id="healthFailuresList" style="display:flex;flex-direction:column;gap:6px;"></div>
+    </div>
+
+    <div class="health-section-title">שרתי Nostr Relays:</div>
+    <div id="relaysList" style="display:flex;flex-direction:column;gap:7px;"></div>
   </div>
 </div>
 
 <div class="toast" id="toast"></div>
 
+<script src="/vendor/jsqr.js"></script>
 <script>
 const API_TOKEN = ${JSON.stringify(apiToken)};
 let state = null;
@@ -1545,6 +1665,15 @@ function renderTopbar() {
     pendingPill.textContent = state.quarantinedPendingCount + " לאישור";
   } else {
     pendingPill.style.display = "none";
+  }
+
+  const failedBadge = document.getElementById("failedJobsBadge");
+  const failedCount = state.health?.autopilot?.failed || 0;
+  if (failedCount > 0) {
+    failedBadge.style.display = "inline-flex";
+    failedBadge.textContent = failedCount + " כשל AI";
+  } else {
+    failedBadge.style.display = "none";
   }
 }
 
@@ -1847,6 +1976,54 @@ function renderRelaysList() {
       '<span class="pill ' + (r.connected ? "pill-swarm" : "pill-blocked") + '">' + (r.connected ? "CONNECTED" : "OFFLINE") + '</span>' +
     '</div>'
   ).join("");
+
+  const h = state.health;
+  if (!h) return;
+
+  const inFlight = (h.autopilot.claimed || 0) + (h.autopilot.answered || 0);
+  document.getElementById("healthMetrics").innerHTML =
+    '<div class="metric-tile"><span class="metric-val">' + h.totalMessages + '</span><span class="metric-lbl">סה״כ הודעות</span></div>' +
+    '<div class="metric-tile"><span class="metric-val" style="color:var(--amber);">' + h.quarantinedCount + '</span><span class="metric-lbl">בהסגר</span></div>' +
+    '<div class="metric-tile"><span class="metric-val" style="color:var(--emerald);">' + h.autopilot.sent + '</span><span class="metric-lbl">נענו ע״י AI</span></div>' +
+    '<div class="metric-tile"><span class="metric-val" style="color:' + (h.autopilot.failed > 0 ? "var(--rose)" : "var(--text)") + ';">' + h.autopilot.failed + '</span><span class="metric-lbl">כשלי AI</span></div>';
+
+  const lastIn = h.lastInboundAt ? fmtTime(h.lastInboundAt) : "—";
+  const lastOut = h.lastOutboundAt ? fmtTime(h.lastOutboundAt) : "—";
+  document.getElementById("healthQuotaRow").innerHTML =
+    '<span>בתור AI עכשיו: <b>' + inFlight + '</b> · מכסה יומית: <b>' + (state.security?.maxAutopilotRepliesPerDayPerPeer ?? 30) + '/איש קשר</b></span>' +
+    '<span style="font-family:var(--mono);color:var(--text-muted);">כניסה ' + lastIn + ' · יציאה ' + lastOut + '</span>';
+
+  const failSec = document.getElementById("healthFailuresSection");
+  const failList = document.getElementById("healthFailuresList");
+  const failures = h.autopilot.recentFailures || [];
+  if (!failures.length) {
+    failSec.style.display = "none";
+  } else {
+    failSec.style.display = "flex";
+    failList.innerHTML = failures.map((f) => {
+      const peer = state.contacts.find((c) => c.npub === f.peerNpub);
+      const who = peer ? peer.name : shortNpub(f.peerNpub);
+      return '<div class="invite-item" style="flex-direction:column;align-items:stretch;gap:6px;">' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">' +
+          '<span><b>' + escapeHtml(who) + '</b> · ניסיונות: ' + f.attempts + '</span>' +
+          '<button class="btn-primary" style="padding:4px 10px;font-size:11.5px;" data-retry-job="' + escapeHtml(f.messageId) + '">נסה שוב</button>' +
+        '</div>' +
+        '<div style="font-size:11.5px;color:var(--rose);word-break:break-word;">' + escapeHtml(f.lastError || "Unknown error") + '</div>' +
+      '</div>';
+    }).join("");
+
+    failList.querySelectorAll("[data-retry-job]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          await api("/api/autopilot/retry/" + encodeURIComponent(btn.getAttribute("data-retry-job")), { method: "POST" });
+          showToast("המשימה הוחזרה לתור ה-AI!");
+          await refreshState();
+        } catch (err) {
+          showToast("שגיאה: " + err.message);
+        }
+      });
+    });
+  }
 }
 
 // ── MODALS & EVENTS ───────────────────────────────────────
@@ -1859,12 +2036,159 @@ function openInviteModal() {
   document.getElementById("generatedInviteWrap").style.display = "none";
   inviteModal.classList.add("open");
 }
+let qrStream = null;
+let qrScanRaf = 0;
+
+function stopQrCamera() {
+  if (qrScanRaf) {
+    cancelAnimationFrame(qrScanRaf);
+    qrScanRaf = 0;
+  }
+  if (qrStream) {
+    qrStream.getTracks().forEach((t) => t.stop());
+    qrStream = null;
+  }
+  const video = document.getElementById("qrVideo");
+  if (video) {
+    video.srcObject = null;
+    video.style.display = "none";
+  }
+  const reticle = document.getElementById("cameraReticle");
+  if (reticle) reticle.style.display = "none";
+  const ph = document.getElementById("cameraPlaceholder");
+  if (ph) ph.style.display = "block";
+  const btn = document.getElementById("btnStartCamera");
+  if (btn) btn.textContent = "הפעל מצלמה";
+}
+
+function setJoinTab(mode) {
+  const isScan = mode === "scan";
+  document.getElementById("tabPasteLink").classList.toggle("active", !isScan);
+  document.getElementById("tabScanQr").classList.toggle("active", isScan);
+  document.getElementById("joinPastePane").style.display = isScan ? "none" : "flex";
+  document.getElementById("joinScanPane").style.display = isScan ? "flex" : "none";
+  if (!isScan) {
+    stopQrCamera();
+    setTimeout(() => document.getElementById("joinLinkInput").focus(), 40);
+  }
+}
+
+function handleDecodedQr(rawValue) {
+  const val = String(rawValue || "").trim();
+  if (!val) return false;
+  stopQrCamera();
+  document.getElementById("joinLinkInput").value = val;
+  setJoinTab("paste");
+  document.getElementById("scanStatus").textContent = "";
+  showToast("קוד QR זוהה! לוחץ התחבר...");
+  document.getElementById("btnConfirmJoin").click();
+  return true;
+}
+
+async function startQrCamera() {
+  if (qrStream) {
+    stopQrCamera();
+    return;
+  }
+  const statusEl = document.getElementById("scanStatus");
+  statusEl.textContent = "מבקש גישה למצלמה...";
+  try {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      throw new Error("הדפדפן לא תומך במצלמה — אפשר להעלות תמונת QR במקום.");
+    }
+    qrStream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: "environment" },
+      audio: false,
+    });
+    const video = document.getElementById("qrVideo");
+    video.srcObject = qrStream;
+    await video.play();
+    video.style.display = "block";
+    document.getElementById("cameraReticle").style.display = "block";
+    document.getElementById("cameraPlaceholder").style.display = "none";
+    document.getElementById("btnStartCamera").textContent = "כבה מצלמה";
+    statusEl.textContent = "כוון את קוד ה-QR לתוך המסגרת הירוקה...";
+
+    const canvas = document.getElementById("qrCanvas");
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    const nativeDetector =
+      typeof window.BarcodeDetector === "function"
+        ? new window.BarcodeDetector({ formats: ["qr_code"] })
+        : null;
+
+    const tick = async () => {
+      if (!qrStream) return;
+      if (video.readyState === video.HAVE_ENOUGH_DATA) {
+        try {
+          if (nativeDetector) {
+            const codes = await nativeDetector.detect(video);
+            if (codes.length > 0 && codes[0].rawValue) {
+              if (handleDecodedQr(codes[0].rawValue)) return;
+            }
+          } else if (typeof window.jsQR === "function" && ctx) {
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+            const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+            const decoded = window.jsQR(imgData.data, imgData.width, imgData.height);
+            if (decoded && decoded.data) {
+              if (handleDecodedQr(decoded.data)) return;
+            }
+          }
+        } catch {}
+      }
+      qrScanRaf = requestAnimationFrame(tick);
+    };
+    qrScanRaf = requestAnimationFrame(tick);
+  } catch (err) {
+    stopQrCamera();
+    statusEl.textContent = "לא ניתן לפתוח מצלמה: " + (err.message || err);
+  }
+}
+
+function closeJoinModal() {
+  stopQrCamera();
+  joinModal.classList.remove("open");
+}
+
 function openJoinModal() {
   document.getElementById("joinLinkInput").value = "";
   document.getElementById("joinError").style.display = "none";
+  document.getElementById("scanStatus").textContent = "";
+  setJoinTab("paste");
   joinModal.classList.add("open");
   setTimeout(() => document.getElementById("joinLinkInput").focus(), 60);
 }
+
+document.getElementById("tabPasteLink").onclick = () => setJoinTab("paste");
+document.getElementById("tabScanQr").onclick = () => setJoinTab("scan");
+document.getElementById("btnStartCamera").onclick = () => void startQrCamera();
+document.getElementById("btnUploadQr").onclick = () => document.getElementById("qrFileInput").click();
+document.getElementById("qrFileInput").addEventListener("change", (e) => {
+  const file = e.target.files && e.target.files[0];
+  e.target.value = "";
+  if (!file) return;
+  const img = new Image();
+  const objUrl = URL.createObjectURL(file);
+  img.onload = () => {
+    URL.revokeObjectURL(objUrl);
+    const canvas = document.getElementById("qrCanvas");
+    canvas.width = img.width;
+    canvas.height = img.height;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(img, 0, 0);
+    const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const decoded = typeof window.jsQR === "function"
+      ? window.jsQR(imgData.data, imgData.width, imgData.height)
+      : null;
+    if (decoded && decoded.data) {
+      handleDecodedQr(decoded.data);
+    } else {
+      document.getElementById("scanStatus").textContent = "לא זוהה קוד QR בתמונה שהועלתה.";
+    }
+  };
+  img.src = objUrl;
+});
 
 document.getElementById("btnNewInvite").onclick = openInviteModal;
 document.getElementById("btnJoinInvite").onclick = openJoinModal;
@@ -1877,15 +2201,19 @@ document.getElementById("btnCopyMyNpub").onclick = async () => {
 
 document.getElementById("btnCloseInvite").onclick = () => inviteModal.classList.remove("open");
 document.getElementById("btnCloseInviteX").onclick = () => inviteModal.classList.remove("open");
-document.getElementById("btnCloseJoin").onclick = () => joinModal.classList.remove("open");
-document.getElementById("btnCloseJoinX").onclick = () => joinModal.classList.remove("open");
+document.getElementById("btnCloseJoin").onclick = closeJoinModal;
+document.getElementById("btnCloseJoinX").onclick = closeJoinModal;
 document.getElementById("relayIndicator").onclick = () => relaysModal.classList.add("open");
+document.getElementById("btnHealthShortcut").onclick = () => relaysModal.classList.add("open");
 document.getElementById("btnCloseRelays").onclick = () => relaysModal.classList.remove("open");
 
-[inviteModal, joinModal, relaysModal, myQrModal].forEach((m) => {
+[inviteModal, relaysModal, myQrModal].forEach((m) => {
   m.addEventListener("click", (e) => {
     if (e.target === m) m.classList.remove("open");
   });
+});
+joinModal.addEventListener("click", (e) => {
+  if (e.target === joinModal) closeJoinModal();
 });
 
 document.querySelectorAll(".trust-option").forEach((opt) => {
@@ -1972,7 +2300,7 @@ document.getElementById("btnConfirmJoin").addEventListener("click", async () => 
   if (!link) return;
   try {
     const res = await api("/api/pair", { method: "POST", body: JSON.stringify({ link }) });
-    joinModal.classList.remove("open");
+    closeJoinModal();
     selectedNpub = res.peerContact.npub;
     showToast("נשלחה בקשת חיבור אל " + res.peerContact.name + "!");
     await refreshState();
