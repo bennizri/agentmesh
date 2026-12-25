@@ -30,6 +30,7 @@ export interface UiServerOptions {
   host?: string;
   openBrowser?: boolean;
   notifications?: boolean;
+  initialPeerNpub?: string;
 }
 
 export interface RunningUiServer {
@@ -512,7 +513,10 @@ export async function startUiServer(
   const url = `http://${host}:${actualPort}`;
 
   if (options.openBrowser !== false) {
-    openUrlInBrowser(url);
+    const targetUrl = options.initialPeerNpub
+      ? `${url}/#peer=${encodeURIComponent(options.initialPeerNpub)}`
+      : url;
+    openUrlInBrowser(targetUrl);
   }
 
   let closed = false;

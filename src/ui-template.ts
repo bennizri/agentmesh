@@ -1297,7 +1297,8 @@ export function renderAppHtml(apiToken: string): string {
       <div class="qr-frame" id="generatedQrFrame"></div>
       <div class="invite-code-text" id="generatedInviteText"></div>
       <div class="invite-result-actions">
-        <button class="btn-emerald" id="btnCopyInvite">העתק קישור</button>
+        <button class="btn-emerald" id="btnCopyOneShot" title="פקודה אחת שהחבר מדביק בטרמינל — מתקינה, מתחברת ופותחת לו את הצ׳אט">העתק פקודה לחבר (פעם אחת)</button>
+        <button id="btnCopyInvite">העתק קישור</button>
         <button id="btnDownloadQr">הורד QR</button>
       </div>
     </div>
@@ -1861,6 +1862,13 @@ document.getElementById("btnGenerateInvite").addEventListener("click", async () 
   }
 });
 
+document.getElementById("btnCopyOneShot").addEventListener("click", async () => {
+  const link = document.getElementById("generatedInviteText").textContent;
+  const cmd = 'curl -fsSL https://raw.githubusercontent.com/bennizri/agentmesh/main/scripts/connect.sh | bash -s -- "' + link + '"';
+  await navigator.clipboard.writeText(cmd);
+  showToast("הפקודה החד-פעמית הועתקה! שלח לחבר להדבקה בטרמינל.");
+});
+
 document.getElementById("btnCopyInvite").addEventListener("click", async () => {
   const link = document.getElementById("generatedInviteText").textContent;
   await navigator.clipboard.writeText(link);
@@ -1938,6 +1946,13 @@ function connectEvents() {
   });
   es.addEventListener("state_changed", () => refreshState());
 }
+
+(function checkInitialHash() {
+  const hash = window.location.hash || "";
+  if (hash.startsWith("#peer=")) {
+    selectedNpub = decodeURIComponent(hash.slice("#peer=".length));
+  }
+})();
 
 refreshState().then(connectEvents).catch((err) => showToast("שגיאה בטעינה: " + err.message));
 </script>

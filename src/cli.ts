@@ -1,7 +1,9 @@
 #!/usr/bin/env node
+import os from "node:os";
 import { Command } from "commander";
 import {
   addContact,
+  configExists,
   findContactByNpub,
   getConfigPath,
   getDatabasePath,
@@ -454,6 +456,69 @@ program
       store.close();
     }
   });
+
+program
+  .command("connect <link>")
+  .description(
+    "One-shot setup: auto-initialize (if needed), pair via invite link, and launch the AgentMesh UI"
+  )
+  .option("--name <name>", "Optional display name for your node")
+  .option("--port <number>", "Local UI port (127.0.0.1 only)", "4747")
+  .option("--no-open", "Do not automatically open the browser")
+  .action(
+    async (
+      link: string,
+      opts: { name?: string; port: string; open: boolean }
+    ) => {
+      const port = Number.parseInt(opts.port, 10);
+      if (!Number.isInteger(port) || port < 0 || port > 65535) {
+        throw new Error("--port must be a valid port number (0-65535).");
+      }
+
+      const homeDir = getNodeHome();
+      if (!configExists(homeDir)) {
+        const defaultName =
+          opts.name?.trim() ||
+          os.userInfo().username ||
+          os.hostname().split(".")[0] ||
+          "agent-peer";
+        const created = initIdentity({ name: defaultName, homeDir });
+        console.log(`Initialized AgentMesh as "${created.name}" (${created.npub})`);
+      }
+
+      const store = new MessageStore(getDatabasePath(homeDir));
+      const nostr = new NostrClient({ store, homeDir });
+      let peerNpub = "";
+      let peerName = "";
+      try {
+        const result = await nostr.joinWithInviteLink(link);
+        peerNpub = result.peerContact.npub;
+        peerName = result.peerContact.name;
+        console.log(`Connected to "${peerName}" (${peerNpub})`);
+        console.log(`Relays OK: ${result.publishedRelays.join(", ")}`);
+      } finally {
+        nostr.close();
+        store.close();
+      }
+
+      const ui = await startUiServer({
+        homeDir,
+        port,
+        openBrowser: opts.open,
+        initialPeerNpub: peerNpub,
+      });
+
+      console.log(`AgentMesh Messaging App running at: ${ui.url}/#peer=${encodeURIComponent(peerNpub)}`);
+      console.log("Press Ctrl+C to stop.");
+
+      const shutdown = () => {
+        console.log("\nShutting down AgentMesh UI...");
+        void ui.close().then(() => process.exit(0));
+      };
+      process.on("SIGINT", shutdown);
+      process.on("SIGTERM", shutdown);
+    }
+  );
 
 program
   .command("block <nameOrNpub>")
