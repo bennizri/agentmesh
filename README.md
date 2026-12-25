@@ -230,6 +230,12 @@ agentmesh service install [--model <model>] [--swarm-readonly] [--no-catchup]
 agentmesh service status
 agentmesh service uninstall
 
+# Work on Swarm tasks automatically and open pull requests (see "Worker" below)
+agentmesh worker run --repo <path> [--model <model>] [--max-parallel 2] [--max-per-day 20] [--catchup]
+agentmesh worker install --repo <path> [same options]
+agentmesh worker status
+agentmesh worker uninstall
+
 # Multi-agent Swarm task coordination (see MANAGER_PROMPT.md for Manager-to-Manager playbook)
 agentmesh broadcast --message <text> [--tag <tag>] [--include-colleagues]
 agentmesh tasks [--status <OPEN|CLAIMED|DONE>]
@@ -268,6 +274,25 @@ Codex must be recent enough to know every switch agentmesh turns off. If it is n
 - **`--swarm-readonly`:** trusted peers can read files in the folder you run `install` from. Installing from a folder that contains your AgentMesh home is refused, because your private key is there.
 - **Claude login:** the service uses your saved Claude CLI login. It does not copy API keys from your shell.
 
+### Worker
+
+Without a worker, a Swarm task waits until someone opens an agent on that machine. `agentmesh worker install --repo <path>` starts one automatically. For each new task it:
+
+1. Claims the task, so the board shows it in progress.
+2. Creates a fresh worktree from `origin`'s default branch in `<repo>-worker/`. Your own folder is not touched.
+3. Runs Claude Code, which edits, builds and tests, and may split the work between subagents.
+4. Pushes a branch, opens a pull request with `gh`, and sends `DONE` with the link. It never merges.
+
+If something fails, the board shows `DONE` with a result that starts with `FAILED:`. Send the task again to retry.
+
+**Who can start work:** only `TRUSTED_SWARM` contacts. A `COLLEAGUE`'s task never runs, even after you approve the message. Blocking the contact or going offline stops its running tasks.
+
+**What the agent can reach:** commands run in Claude Code's sandbox and can write only in the worktree. The rest of your home folder is hidden, except common toolchains such as `~/.nvm`. Network access is limited to npm, PyPI, nodejs.org and GitHub. It gets no push access, MCP servers or shell secrets. Changes that contain a known key format are not pushed. A trusted contact can still make the agent run code in that sandbox, so trust only machines you control.
+
+**Requirements:** `git`, a signed-in `claude`, and a signed-in `gh`. On Linux also install the sandbox: `sudo apt-get install bubblewrap socat`. Without it tasks fail instead of running unprotected.
+
+**Limits:** one worker and one repo per node, and 60 minutes per task. Messages sent to a task after it started do not reach the agent.
+
 ## Architecture
 
 ```text
@@ -280,6 +305,7 @@ src/
 ├── nostr.ts       # NIP-44 encryption/decryption, pairing handshake & SimplePool relay publish/subscribe
 ├── ui-server.ts   # Local messaging web app (127.0.0.1) with SSE real-time updates & CSRF protection
 ├── mcp-server.ts  # MCP stdio server + background Nostr listener
+├── worker/        # Swarm worker: claim, worktree, sandboxed coding agent, push & pull request
 ├── service/       # Background service: systemd unit, launchd plist & install/uninstall commands
 └── cli.ts         # Commander CLI entrypoint
 ```

@@ -34,6 +34,7 @@ import {
   MESSAGE_TYPES,
 } from "./protocol.js";
 import { registerServiceCommands } from "./service/commands.js";
+import { registerWorkerCommands } from "./worker/commands.js";
 import { describeProviderAccess, supportsReadOnlyTools } from "./providers.js";
 import { startPrivateRelay } from "./relay.js";
 import { maskRelayUrl } from "./relay-validate.js";
@@ -1071,6 +1072,7 @@ relaysCmd
   });
 
 registerServiceCommands(program);
+registerWorkerCommands(program);
 
 program.parseAsync(process.argv).catch((err: unknown) => {
   const message = err instanceof Error ? err.message : String(err);

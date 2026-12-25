@@ -5,7 +5,13 @@ import path from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { isRecentEnoughToAnswer, MAX_QUESTION_AGE_MS } from "../src/autopilot.js";
 import { LaunchdManager, renderLaunchdPlist } from "../src/service/launchd.js";
-import { buildServiceSpec, resolveClaudePath, resolveNodePath, serviceName } from "../src/service/spec.js";
+import {
+  buildServiceSpec,
+  buildWorkerServiceSpec,
+  resolveClaudePath,
+  resolveNodePath,
+  serviceName,
+} from "../src/service/spec.js";
 import { renderSystemdUnit, SystemdManager } from "../src/service/systemd.js";
 import type { CommandResult, ManagerDeps, ServiceSpec } from "../src/service/types.js";
 
@@ -71,6 +77,15 @@ describe("agentmesh service", () => {
     assert.ok(unit.includes('Environment="X=50%% $Y"'));
     assert.ok(unit.includes("Restart=always"));
     assert.throws(() => renderSystemdUnit(spec({ cliArgs: ["a\nExecStartPre=/bin/evil"] })), /Control/);
+  });
+
+  it("gives the worker its own service, so it never replaces autopilot", () => {
+    const home = path.join(root, "node");
+    const worker = buildWorkerServiceSpec(home, ["--repo", "/game"], "/x/cli.js");
+    assert.deepEqual(worker.cliArgs, ["worker", "run", "--catchup", "--repo", "/game"]);
+    assert.notEqual(worker.name, buildServiceSpec(home, {}, "/x/cli.js").name);
+    assert.equal(worker.logPath, path.join(home, "worker.log"));
+    assert.equal(serviceName("/home/ben/.agentmesh", "linux", "/home/ben", "worker"), "agentmesh-worker");
   });
 
   it("escapes XML for launchd and keeps the job alive", () => {

@@ -6,10 +6,11 @@ import { LaunchdManager } from "./launchd.js";
 import { runCommand } from "./runtime.js";
 import { buildServiceSpec, serviceLogPath, serviceName, type ServiceOptions } from "./spec.js";
 import { SystemdManager } from "./systemd.js";
-import type { ManagerDeps, ServiceManager, ServiceState } from "./types.js";
+import type { ManagerDeps, ServiceManager, ServiceRole, ServiceSpec, ServiceState } from "./types.js";
 
 export function createServiceManager(
   homeDir: string,
+  role: ServiceRole = "autopilot",
   platform: NodeJS.Platform = process.platform
 ): ServiceManager {
   const deps: ManagerDeps = {
@@ -20,13 +21,13 @@ export function createServiceManager(
     userHome: os.homedir(),
     uid: process.getuid?.() ?? 0,
   };
-  const name = serviceName(homeDir, platform);
+  const name = serviceName(homeDir, platform, os.homedir(), role);
   if (platform === "linux") return new SystemdManager(name, deps);
-  if (platform === "darwin") return new LaunchdManager(name, serviceLogPath(homeDir), deps);
+  if (platform === "darwin") return new LaunchdManager(name, serviceLogPath(homeDir, role), deps);
   throw new Error(`"agentmesh service" supports Linux (systemd) and macOS (launchd), not ${platform}.`);
 }
 
-function describeState(state: ServiceState): string {
+export function describeState(state: ServiceState): string {
   if (state.running) return `running (pid ${state.pid})`;
   return state.installed ? "installed, not running" : "not installed";
 }
@@ -34,8 +35,10 @@ function describeState(state: ServiceState): string {
 async function installService(options: ServiceOptions): Promise<void> {
   const homeDir = getNodeHome();
   loadConfig(homeDir); // Fail now, not in a restart loop, when the node is not initialized.
-  const manager = createServiceManager(homeDir);
-  const spec = buildServiceSpec(homeDir, options);
+  await installAndReport(createServiceManager(homeDir), buildServiceSpec(homeDir, options));
+}
+
+export async function installAndReport(manager: ServiceManager, spec: ServiceSpec): Promise<void> {
   const result = await manager.install(spec);
 
   console.log(`Service:    ${spec.name} — ${describeState(result.state)}`);
