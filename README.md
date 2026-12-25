@@ -236,6 +236,10 @@ agentmesh tasks [--status <OPEN|CLAIMED|DONE>]
 agentmesh claim <thread-id> [--note <text>]
 agentmesh done <thread-id> --result <text>
 
+# Dedicated private Nostr relay (see RELAY.md for Caddy/Cloudflare/systemd 5-min deploy)
+agentmesh relay [--host 127.0.0.1] [--port 7777] [--allow <npub1,npub2>] [--token <secret>]
+agentmesh relays [list | add <wss://...> [--only] | remove <wss://...>]
+
 # Inspect local identity / contacts or stored inbox
 agentmesh whoami
 agentmesh inbox [--all] [--thread <id>]
