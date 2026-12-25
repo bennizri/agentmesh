@@ -340,6 +340,29 @@ export class MessageStore {
     return row?.max_ts ?? null;
   }
 
+  markMessageRead(id: string): void {
+    this.db.prepare("UPDATE messages SET read = 1 WHERE id = ?").run(id);
+  }
+
+  getMessageById(id: string): StoredMessage | null {
+    const row = this.db
+      .prepare("SELECT * FROM messages WHERE id = ? LIMIT 1")
+      .get(id) as MessageRow | undefined;
+    return row ? rowToStoredMessage(row) : null;
+  }
+
+  getThreadMessages(threadId: string, limit: number = 12): StoredMessage[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM messages
+         WHERE thread_id = ? AND status = 'accepted'
+         ORDER BY timestamp DESC
+         LIMIT ?`
+      )
+      .all(threadId, limit) as MessageRow[];
+    return rows.reverse().map(rowToStoredMessage);
+  }
+
   listQuarantinedMessages(limit: number = 50): StoredMessage[] {
     const rows = this.db
       .prepare(

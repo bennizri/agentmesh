@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import QRCode from "qrcode";
+import { AutopilotEngine, type AutopilotResponder } from "./autopilot.js";
 import {
   addContact,
   getConfigPath,
@@ -11,8 +12,10 @@ import {
   isValidTrustLevel,
   loadConfig,
   removeContact,
+  setAutopilotEnabled,
   setConnectionEnabled,
   updateContact,
+  type Contact,
   type TrustLevel,
 } from "./identity.js";
 import { NostrClient } from "./nostr.js";
@@ -23,7 +26,7 @@ import {
   revokeInvite,
 } from "./pairing.js";
 import { isValidMessageType, MESSAGE_TYPES } from "./protocol.js";
-import { MessageStore } from "./storage.js";
+import { MessageStore, type StoredMessage } from "./storage.js";
 import { renderAppHtml } from "./ui-template.js";
 
 export interface UiServerOptions {
@@ -33,6 +36,7 @@ export interface UiServerOptions {
   openBrowser?: boolean;
   notifications?: boolean;
   initialPeerNpub?: string;
+  autopilotResponder?: AutopilotResponder;
 }
 
 export interface RunningUiServer {
@@ -149,11 +153,28 @@ export async function startUiServer(
   const notificationsEnabled =
     options.notifications ?? (requestedPort !== 0);
 
+  const autopilot = new AutopilotEngine({
+    nostr,
+    store,
+    responder: options.autopilotResponder,
+    onReplySent: (sent, original) => {
+      broadcast("autopilot_replied", {
+        to: sent.toNpub,
+        recipientName: sent.recipientContact?.name ?? sent.toNpub,
+        threadId: sent.envelope.threadId,
+        originalId: original.id,
+      });
+    },
+    onError: (err) => {
+      broadcast("autopilot_error", { error: err.message });
+    },
+  });
+
   const subscribeHandlers = {
     onEose: () => {
       broadcast("state_changed", { reason: "relay_synced" });
     },
-    onMessage: (msg: { type: string; payload: string; fromNpub: string }, contact?: { name: string }) => {
+    onMessage: (msg: StoredMessage, contact?: Contact) => {
       broadcast("message", { msg, contact });
       if (notificationsEnabled) {
         sendDesktopNotification({
@@ -162,6 +183,9 @@ export async function startUiServer(
           body: msg.payload,
           sound: false,
         });
+      }
+      if (nostr.refreshConfig().security.autopilotEnabled) {
+        autopilot.enqueue(msg, contact);
       }
     },
     onQuarantined: (
@@ -277,6 +301,7 @@ export async function startUiServer(
         homeDir,
       },
       connectionEnabled: latest.security.connectionEnabled,
+      autopilotEnabled: latest.security.autopilotEnabled,
       subscribed: nostr.isSubscribed(),
       relayStatus: nostr.getRelayStatus(),
       security: latest.security,
@@ -361,6 +386,19 @@ export async function startUiServer(
           nostr.pause();
         }
         broadcast("state_changed", { reason: "connection_toggled", enabled: body.enabled });
+        sendJson(res, 200, buildStatePayload());
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/autopilot") {
+        const body = await readJsonBody(req);
+        if (typeof body.enabled !== "boolean") {
+          sendJson(res, 400, { error: "Field 'enabled' (boolean) is required." });
+          return;
+        }
+        setAutopilotEnabled(body.enabled, homeDir);
+        nostr.refreshConfig();
+        broadcast("state_changed", { reason: "autopilot_toggled", enabled: body.enabled });
         sendJson(res, 200, buildStatePayload());
         return;
       }
@@ -513,6 +551,33 @@ export async function startUiServer(
         });
         broadcast("state_changed", { reason: "message_sent" });
         sendJson(res, 200, result);
+        return;
+      }
+
+      if (
+        method === "POST" &&
+        pathname.startsWith("/api/messages/") &&
+        pathname.endsWith("/ai-reply")
+      ) {
+        const id = decodeURIComponent(
+          pathname.slice("/api/messages/".length, -"/ai-reply".length)
+        );
+        const msg = store.getMessageById(id);
+        if (!msg) {
+          sendJson(res, 404, { error: "Message not found." });
+          return;
+        }
+        if (msg.status !== "accepted") {
+          sendJson(res, 400, {
+            error: "Approve this message from quarantine before asking your AI to reply.",
+          });
+          return;
+        }
+        const contact = nostr
+          .refreshConfig()
+          .contacts.find((c) => c.npub === msg.fromNpub);
+        const queued = autopilot.enqueue(msg, contact);
+        sendJson(res, 202, { queued, messageId: msg.id });
         return;
       }
 

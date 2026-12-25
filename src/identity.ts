@@ -16,6 +16,8 @@ export const DEFAULT_RELAYS: readonly string[] = [
 export interface SecurityConfig {
   /** Master online/offline toggle for the whole node (default: true). */
   connectionEnabled: boolean;
+  /** Automatically invoke local Claude CLI (safe no-tools mode for COLLEAGUE) on incoming QUESTIONs (default: false). */
+  autopilotEnabled: boolean;
   /** Strict allowlist: drop messages from npubs not in contacts (default: false). */
   allowUnknownSenders: boolean;
   /** Scan outbound payloads for secrets/tokens before encrypting (default: true). */
@@ -28,6 +30,7 @@ export interface SecurityConfig {
 
 export const DEFAULT_SECURITY_CONFIG: Readonly<SecurityConfig> = {
   connectionEnabled: true,
+  autopilotEnabled: false,
   allowUnknownSenders: false,
   enableOutboundDlp: true,
   maxMessagesPerMinutePerPeer: 20,
@@ -216,6 +219,10 @@ export function loadConfig(homeDir: string = getNodeHome()): NodeConfig {
       typeof rawSecurity.connectionEnabled === "boolean"
         ? rawSecurity.connectionEnabled
         : DEFAULT_SECURITY_CONFIG.connectionEnabled,
+    autopilotEnabled:
+      typeof rawSecurity.autopilotEnabled === "boolean"
+        ? rawSecurity.autopilotEnabled
+        : DEFAULT_SECURITY_CONFIG.autopilotEnabled,
     allowUnknownSenders:
       typeof rawSecurity.allowUnknownSenders === "boolean"
         ? rawSecurity.allowUnknownSenders
@@ -459,6 +466,16 @@ export function setConnectionEnabled(
 ): NodeConfig {
   const config = loadConfig(homeDir);
   config.security.connectionEnabled = enabled;
+  saveConfig(config, homeDir);
+  return config;
+}
+
+export function setAutopilotEnabled(
+  enabled: boolean,
+  homeDir: string = getNodeHome()
+): NodeConfig {
+  const config = loadConfig(homeDir);
+  config.security.autopilotEnabled = enabled;
   saveConfig(config, homeDir);
   return config;
 }

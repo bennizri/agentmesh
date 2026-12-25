@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import os from "node:os";
 import { Command } from "commander";
+import { AutopilotEngine } from "./autopilot.js";
 import {
   addContact,
   configExists,
@@ -252,6 +253,91 @@ program
     process.on("SIGINT", shutdown);
     process.on("SIGTERM", shutdown);
   });
+
+program
+  .command("autopilot")
+  .description(
+    "Listen 24/7 on Nostr and automatically reply to accepted QUESTION/TASK messages via headless Claude CLI (zero-tools safe mode for COLLEAGUE)"
+  )
+  .option("--model <model>", "Optional Claude model override")
+  .option(
+    "--swarm-readonly",
+    "Allow read-only tools (Read,Glob,Grep) for TRUSTED_SWARM peers only (COLLEAGUE is always zero-tools)",
+    false
+  )
+  .option(
+    "--catchup",
+    "Also auto-reply to existing unread QUESTION messages already waiting in inbox on startup",
+    false
+  )
+  .action(
+    async (opts: {
+      model?: string;
+      swarmReadonly?: boolean;
+      catchup?: boolean;
+    }) => {
+      const homeDir = getNodeHome();
+      const config = loadConfig(homeDir);
+      const store = new MessageStore(getDatabasePath(homeDir));
+      const nostr = new NostrClient({ config, store, homeDir });
+
+      const autopilot = new AutopilotEngine({
+        nostr,
+        store,
+        model: opts.model,
+        allowSwarmReadOnly: opts.swarmReadonly === true,
+        onLog: (line) => console.log(line),
+      });
+
+      console.log(`AgentMesh Autopilot running for "${config.name}" (${config.npub})`);
+      console.log(`Relays:   ${config.relays.join(", ")}`);
+      console.log(`Security: COLLEAGUE=zero-tools + TASK quarantined | Outbound DLP=ON | maxHops enforced`);
+      console.log("Waiting for incoming messages... (Press Ctrl+C to stop)\n");
+
+      const handlers = {
+        onEose: () => {
+          console.log("[sync] Caught up with Nostr relays. Autopilot listening live...\n");
+        },
+        onMessage: (msg: import("./storage.js").StoredMessage, contact?: import("./identity.js").Contact) => {
+          const sender = contact ? `${contact.name} [${contact.trust}]` : msg.fromNpub;
+          console.log(`[IN] ${msg.type} from ${sender} (thread=${msg.threadId}, hops=${msg.hops}/${msg.maxHops}): ${msg.payload}`);
+          autopilot.enqueue(msg, contact);
+        },
+        onQuarantined: (msg: import("./storage.js").StoredMessage, contact: import("./identity.js").Contact | undefined, code: string) => {
+          const sender = contact ? `${contact.name} [${contact.trust}]` : msg.fromNpub;
+          console.log(`[QUARANTINED:${code}] ${msg.type} from ${sender} — NOT sent to AI. Run "agentmesh approve ${msg.id.slice(0, 8)}"`);
+        },
+        onPeerPaired: (contact: import("./identity.js").Contact) => {
+          console.log(`[PAIRED] New peer connected: ${contact.name} [${contact.trust}]`);
+        },
+        onDropped: (senderNpub: string, code: string, reason: string) => {
+          console.error(`[DROPPED:${code}] ${senderNpub} — ${reason}`);
+        },
+      };
+
+      // Sync missed messages first, then optionally catch up existing unread questions
+      await nostr.syncNow({ maxWaitMs: 3_000, handlers });
+
+      if (opts.catchup) {
+        const unread = store.readMessages({ unreadOnly: true, markAsRead: false });
+        for (const msg of unread) {
+          const contact = findContactByNpub(msg.fromNpub, nostr.refreshConfig());
+          autopilot.enqueue(msg, contact);
+        }
+      }
+
+      nostr.subscribe(handlers);
+
+      const shutdown = () => {
+        console.log("\nShutting down AgentMesh Autopilot...");
+        nostr.close();
+        store.close();
+        process.exit(0);
+      };
+      process.on("SIGINT", shutdown);
+      process.on("SIGTERM", shutdown);
+    }
+  );
 
 program
   .command("mcp")

@@ -1156,6 +1156,10 @@ export function renderAppHtml(apiToken: string): string {
         התחבר
       </button>
       <button class="btn-icon" id="btnTheme" title="החלף מצב בהיר / כהה"></button>
+      <div class="control-pill" id="autopilotSwitch" role="switch" aria-checked="false" title="מצב 1 (כבוי): מודיע לך בלבד. מצב 2 (דלוק): הסוכנים עובדים ומדברים ביניהם אוטומטית (ללא הרצת פקודות מול עמיתים).">
+        <div class="switch sm" id="autopilotKnob"></div>
+        <span id="autopilotLabel">מצב התראה בלבד</span>
+      </div>
       <div class="master-switch online" id="masterSwitch" role="switch" aria-checked="true" title="הפעלה או ניתוק של כל החיבורים">
         <div class="switch on" id="masterSwitchKnob"></div>
         <span class="master-label" id="masterLabel">מחובר</span>
@@ -1516,6 +1520,18 @@ function renderTopbar() {
     strip.style.display = "flex";
   }
 
+  const apKnob = document.getElementById("autopilotKnob");
+  const apLabel = document.getElementById("autopilotLabel");
+  if (state.autopilotEnabled) {
+    apKnob.className = "switch sm on";
+    apLabel.textContent = "עבודה משותפת (AI)";
+    apLabel.style.color = "var(--emerald)";
+  } else {
+    apKnob.className = "switch sm";
+    apLabel.textContent = "מצב התראה בלבד";
+    apLabel.style.color = "var(--text-secondary)";
+  }
+
   const connectedRelays = state.relayStatus.filter((r) => r.connected).length;
   document.getElementById("relaySummary").textContent =
     connectedRelays + "/" + state.relayStatus.length + " relays מחוברים";
@@ -1745,6 +1761,13 @@ async function loadMessages(npub) {
       '</div>';
     }
 
+    const aiReplyBtn =
+      m.direction === "inbound" &&
+      (m.type === "QUESTION" || m.type === "TASK") &&
+      m.hops < m.maxHops
+        ? '<div style="display:flex;justify-content:flex-end;margin-top:4px;"><button class="btn-ghost" style="padding:3px 9px;font-size:11.5px;color:var(--accent);" data-ai-reply="' + escapeHtml(m.id) + '">🤖 תן ל-AI לענות</button></div>'
+        : "";
+
     return '<div class="msg-row ' + m.direction + '">' +
       '<div class="bubble">' +
         '<div class="bubble-header">' +
@@ -1752,9 +1775,25 @@ async function loadMessages(npub) {
           '<span>hops ' + m.hops + '/' + m.maxHops + ' · ' + fmtTime(m.timestamp) + '</span>' +
         '</div>' +
         '<div class="bubble-body">' + escapeHtml(m.payload) + '</div>' +
+        aiReplyBtn +
       '</div>' +
     '</div>';
   }).join("");
+
+  container.querySelectorAll("[data-ai-reply]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      btn.textContent = "🤖 ה-AI חושב...";
+      try {
+        await api("/api/messages/" + encodeURIComponent(btn.getAttribute("data-ai-reply")) + "/ai-reply", { method: "POST" });
+        showToast("ה-AI מכין תשובה ושולח...");
+      } catch (err) {
+        showToast("שגיאה: " + err.message);
+        btn.disabled = false;
+        btn.textContent = "🤖 תן ל-AI לענות";
+      }
+    });
+  });
 
   container.querySelectorAll("[data-approve]").forEach((btn) => {
     btn.addEventListener("click", async () => {
@@ -1864,6 +1903,13 @@ document.getElementById("invReqApproval").addEventListener("change", (e) => {
 document.getElementById("searchInput").addEventListener("input", (e) => {
   searchQuery = e.target.value;
   renderSidebar();
+});
+
+document.getElementById("autopilotSwitch").addEventListener("click", async () => {
+  const next = !state.autopilotEnabled;
+  await api("/api/autopilot", { method: "POST", body: JSON.stringify({ enabled: next }) });
+  showToast(next ? "מצב עבודה משותפת (AI) הופעל — הסוכנים מדברים אוטומטית!" : "חזרה למצב התראה בלבד — ה-AI לא יענה לבד");
+  await refreshState();
 });
 
 document.getElementById("masterSwitch").addEventListener("click", async () => {
@@ -1980,6 +2026,19 @@ function connectEvents() {
       showToast(d.contact.name + " אישר את החיבור!");
     } catch {}
     refreshState();
+  });
+  es.addEventListener("autopilot_replied", (e) => {
+    try {
+      const d = JSON.parse(e.data);
+      showToast("AI ענה אוטומטית אל " + d.recipientName);
+    } catch {}
+    refreshState();
+  });
+  es.addEventListener("autopilot_error", (e) => {
+    try {
+      const d = JSON.parse(e.data);
+      showToast("שגיאת אוטופיילוט: " + d.error);
+    } catch {}
   });
   es.addEventListener("state_changed", () => refreshState());
   es.onerror = () => {

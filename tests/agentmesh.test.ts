@@ -472,6 +472,87 @@ describe("agentmesh MVP", () => {
     }
   });
 
+  it("supports Mode 1 (Notify only + manual AI reply) and Mode 2 (Collaborate multi-turn AI-to-AI)", async () => {
+    const homeA = path.join(tmpRoot, "collab-a");
+    const homeB = path.join(tmpRoot, "collab-b");
+
+    const cfgA = initIdentity({ name: "mac-agent", relays: [relay.url], homeDir: homeA });
+    const cfgB = initIdentity({ name: "cloud-agent", relays: [relay.url], homeDir: homeB });
+    addContact({ name: "cloud-agent", npub: cfgB.npub, trust: "COLLEAGUE", homeDir: homeA });
+    addContact({ name: "mac-agent", npub: cfgA.npub, trust: "COLLEAGUE", homeDir: homeB });
+
+    const uiA = await startUiServer({
+      homeDir: homeA,
+      port: 0,
+      openBrowser: false,
+      notifications: false,
+      autopilotResponder: async (ctx) => {
+        assert.equal(ctx.allowReadOnlyTools, false); // COLLEAGUE is always zero-tools!
+        return "Got your follow-up, here is the final schema: { id, status }.";
+      },
+    });
+    const uiB = await startUiServer({
+      homeDir: homeB,
+      port: 0,
+      openBrowser: false,
+      notifications: false,
+      autopilotResponder: async (ctx) => {
+        assert.equal(ctx.allowReadOnlyTools, false);
+        return "[FOLLOWUP] Thanks! Which fields are required in POST /orders?";
+      },
+    });
+
+    const apiCall = async (server: { url: string; apiToken: string }, p: string, init?: RequestInit) => {
+      const res = await fetch(`${server.url}${p}`, {
+        ...init,
+        headers: {
+          "Content-Type": "application/json",
+          "X-AgentMesh-Token": server.apiToken,
+          ...(init?.headers ?? {}),
+        },
+      });
+      return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+    };
+
+    try {
+      // Enable Mode 2 (Collaborate) on both A and B
+      assert.equal((await apiCall(uiA, "/api/autopilot", { method: "POST", body: JSON.stringify({ enabled: true }) })).status, 200);
+      assert.equal((await apiCall(uiB, "/api/autopilot", { method: "POST", body: JSON.stringify({ enabled: true }) })).status, 200);
+
+      await new Promise((r) => setTimeout(r, 120));
+
+      // Human kicks off a collaboration on A:
+      // Hop 0 (A -> B): QUESTION
+      // Hop 1 (B -> A): [FOLLOWUP] -> QUESTION (automatic!)
+      // Hop 2 (A -> B): ANSWER (automatic, then stops cleanly!)
+      const start = await apiCall(uiA, "/api/send", {
+        method: "POST",
+        body: JSON.stringify({ to: "cloud-agent", type: "QUESTION", payload: "Let's align on the orders API." }),
+      });
+      assert.equal(start.status, 200);
+
+      // Wait for both automatic turns to settle
+      await new Promise((r) => setTimeout(r, 600));
+
+      const convA = await apiCall(uiA, `/api/messages/${encodeURIComponent(cfgB.npub)}`);
+      const msgsA = convA.body.messages as Array<{ direction: string; type: string; hops: number; payload: string }>;
+      assert.equal(msgsA.length, 3);
+      assert.equal(msgsA[0]?.direction, "outbound");
+      assert.equal(msgsA[0]?.hops, 0);
+      assert.equal(msgsA[1]?.direction, "inbound");
+      assert.equal(msgsA[1]?.type, "QUESTION");
+      assert.equal(msgsA[1]?.hops, 1);
+      assert.ok(msgsA[1]?.payload.includes("Which fields are required"));
+      assert.equal(msgsA[2]?.direction, "outbound");
+      assert.equal(msgsA[2]?.type, "ANSWER");
+      assert.equal(msgsA[2]?.hops, 2);
+      assert.ok(msgsA[2]?.payload.includes("final schema"));
+    } finally {
+      await uiA.close();
+      await uiB.close();
+    }
+  });
+
   it("enforces v0.2 security: strict allowlist, COLLEAGUE quarantine/approval, kill switch, rate limit, and outbound DLP", async () => {
     const homeVictim = path.join(tmpRoot, "sec-victim");
     const homeColleague = path.join(tmpRoot, "sec-colleague");
