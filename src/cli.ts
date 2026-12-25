@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import os from "node:os";
+import path from "node:path";
 import { Command } from "commander";
 import {
   AutopilotEngine,
@@ -19,6 +20,7 @@ import {
   isValidTrustLevel,
   loadConfig,
   parseCommaSeparated,
+  saveConfig,
   setContactBlocked,
   TRUST_LEVELS,
   type AutopilotConfig,
@@ -32,6 +34,7 @@ import {
 } from "./protocol.js";
 import { registerServiceCommands } from "./service/commands.js";
 import { describeProviderAccess, supportsReadOnlyTools } from "./providers.js";
+import { startPrivateRelay } from "./relay.js";
 import { MessageStore } from "./storage.js";
 import { startUiServer } from "./ui-server.js";
 
@@ -911,6 +914,119 @@ program
   .action((nameOrNpub: string) => {
     const contact = setContactBlocked(nameOrNpub, false);
     console.log(`Unblocked peer "${contact.name}" (${contact.npub}).`);
+  });
+
+program
+  .command("relay")
+  .description("Run a dedicated private NIP-01 Nostr relay for your AgentMesh swarm")
+  .option("--host <host>", "Bind host (use 127.0.0.1 behind Caddy/Nginx/Cloudflare Tunnel, or 0.0.0.0 on Tailscale/LAN)", "127.0.0.1")
+  .option("--port <number>", "WebSocket/HTTP port", "7777")
+  .option("--db <path>", "SQLite database path for event persistence (default: <AGENTMESH_HOME>/relay.db)")
+  .option("--allow <npubs>", "Comma-separated allowlist of npubs/hex pubkeys allowed to publish")
+  .option("--token <secret>", "Optional shared token required on WebSocket connect (?token=... or Authorization: Bearer ...)")
+  .option("--retention-days <days>", "How many days to retain encrypted events for offline catch-up", "30")
+  .option("--all-kinds", "Allow all Nostr event kinds (default restricts to AgentMesh kinds 4414 & 4415)", false)
+  .action(
+    async (opts: {
+      host: string;
+      port: string;
+      db?: string;
+      allow?: string;
+      token?: string;
+      retentionDays: string;
+      allKinds?: boolean;
+    }) => {
+      const port = Number.parseInt(opts.port, 10);
+      if (!Number.isInteger(port) || port < 0 || port > 65535) {
+        throw new Error("--port must be a valid port number (0-65535).");
+      }
+      const retentionDays = Number.parseInt(opts.retentionDays, 10);
+      if (!Number.isInteger(retentionDays) || retentionDays < 1) {
+        throw new Error("--retention-days must be a positive integer.");
+      }
+
+      const dbPath = opts.db?.trim() || path.join(getNodeHome(), "relay.db");
+      const allowedPubkeys = parseCommaSeparated(opts.allow);
+      const token = opts.token?.trim() || process.env.AGENTMESH_RELAY_TOKEN?.trim();
+
+      const relay = await startPrivateRelay({
+        host: opts.host,
+        port,
+        dbPath,
+        allowedPubkeys,
+        authToken: token,
+        retentionDays,
+        allKinds: Boolean(opts.allKinds),
+      });
+
+      console.log(`AgentMesh Private Relay running on ${relay.url}`);
+      console.log(`  Health:    ${relay.httpUrl}/health`);
+      console.log(`  Database:  ${relay.dbPath} (retention: ${retentionDays}d)`);
+      console.log(`  Allowlist: ${allowedPubkeys.length > 0 ? `${allowedPubkeys.length} pubkey(s)` : "open (signature-verified AgentMesh kinds only)"}`);
+      console.log(`  Token:     ${token ? "required (?token=... or Bearer)" : "none"}`);
+      console.log("Press Ctrl+C to stop.");
+
+      const shutdown = () => {
+        console.log("\nShutting down AgentMesh Private Relay...");
+        void relay.close().then(() => process.exit(0));
+      };
+      process.on("SIGINT", shutdown);
+      process.on("SIGTERM", shutdown);
+    }
+  );
+
+const relaysCmd = program
+  .command("relays")
+  .description("Manage Nostr relays configured for this node (list, add, remove)");
+
+relaysCmd
+  .command("list", { isDefault: true })
+  .description("List configured relays")
+  .action(() => {
+    const config = loadConfig();
+    if (config.relays.length === 0) {
+      console.log("No relays configured.");
+      return;
+    }
+    console.log(`Configured relays (${config.relays.length}):`);
+    for (const r of config.relays) {
+      console.log(`  - ${r}`);
+    }
+  });
+
+relaysCmd
+  .command("add <url>")
+  .description("Add a private or public relay URL (ws:// or wss://)")
+  .option("--only", "Replace all existing relays so this node uses ONLY the given relay", false)
+  .action((url: string, opts: { only?: boolean }) => {
+    const trimmed = url.trim();
+    if (!/^wss?:\/\/\S+$/i.test(trimmed)) {
+      throw new Error('Relay URL must start with "ws://" or "wss://".');
+    }
+    const config = loadConfig();
+    config.relays = opts.only
+      ? [trimmed]
+      : Array.from(new Set([trimmed, ...config.relays]));
+    saveConfig(config);
+    console.log(`Updated relays (${config.relays.length}): ${config.relays.join(", ")}`);
+  });
+
+relaysCmd
+  .command("remove <url>")
+  .description("Remove a relay URL from this node")
+  .action((url: string) => {
+    const trimmed = url.trim();
+    const config = loadConfig();
+    const next = config.relays.filter((r) => r !== trimmed);
+    if (next.length === config.relays.length) {
+      throw new Error(`Relay "${trimmed}" not found in config.`);
+    }
+    if (next.length === 0) {
+      throw new Error("Cannot remove the last remaining relay. Add another relay first.");
+    }
+    config.relays = next;
+    saveConfig(config);
+    console.log(`Removed ${trimmed}. Active relays: ${config.relays.join(", ")}`);
   });
 
 registerServiceCommands(program);
