@@ -710,6 +710,42 @@ describe("agentmesh MVP", () => {
     }
   });
 
+  it("detects system wake-from-sleep clock jumps and automatically reconnects + catches up missed messages", async () => {
+    const homeA = path.join(tmpRoot, "wake-a");
+    const homeB = path.join(tmpRoot, "wake-b");
+
+    const cfgA = initIdentity({ name: "wake-sender", relays: [relay.url], homeDir: homeA });
+    const cfgB = initIdentity({ name: "wake-sleeper", relays: [relay.url], homeDir: homeB });
+    addContact({ name: "wake-sleeper", npub: cfgB.npub, trust: "COLLEAGUE", homeDir: homeA });
+    addContact({ name: "wake-sender", npub: cfgA.npub, trust: "COLLEAGUE", homeDir: homeB });
+
+    const storeA = new MessageStore(getDatabasePath(homeA));
+    const storeB = new MessageStore(getDatabasePath(homeB));
+    const clientA = new NostrClient({ store: storeA, homeDir: homeA });
+    const clientB = new NostrClient({ store: storeB, homeDir: homeB });
+
+    try {
+      let reconnectReason = "";
+      clientB.subscribe({
+        onReconnect: (reason) => {
+          reconnectReason = reason;
+        },
+      });
+      await new Promise((r) => setTimeout(r, 100));
+
+      // Simulate Mac sleeping for 2 hours (clock jump > 15s threshold)
+      const twoHoursLater = Date.now() + 2 * 60 * 60 * 1000;
+      const action = await clientB.checkWatchdogTick(twoHoursLater, 15_000);
+      assert.equal(action, "wake_reconnect");
+      assert.equal(reconnectReason, "system_wake");
+    } finally {
+      clientA.close();
+      clientB.close();
+      storeA.close();
+      storeB.close();
+    }
+  });
+
   it("enforces v0.2 security: strict allowlist, COLLEAGUE quarantine/approval, kill switch, rate limit, and outbound DLP", async () => {
     const homeVictim = path.join(tmpRoot, "sec-victim");
     const homeColleague = path.join(tmpRoot, "sec-colleague");

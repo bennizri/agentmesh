@@ -125,6 +125,7 @@ export interface SubscribeHandlers {
   ) => void;
   onError?: (error: Error, eventId?: string) => void;
   onEose?: () => void;
+  onReconnect?: (reason: string) => void;
   sinceSeconds?: number;
 }
 
@@ -168,6 +169,11 @@ export class NostrClient {
   private readonly seenPairEvents = new Set<string>();
   private activeSub: SubCloser | null = null;
   private lastHandlers: SubscribeHandlers | null = null;
+  private watchdogTimer: NodeJS.Timeout | null = null;
+  private lastWatchdogTickMs = Date.now();
+  private reconnectAttempt = 0;
+  private nextReconnectAllowedAt = 0;
+  private reconnecting = false;
 
   constructor(options: {
     config?: NodeConfig;
@@ -497,11 +503,102 @@ export class NostrClient {
   }
 
   pause(): void {
+    this.stopWatchdog();
     if (this.activeSub) {
       this.activeSub.close("paused by user");
       this.activeSub = null;
     }
     this.pool.close(this.config.relays);
+  }
+
+  private stopWatchdog(): void {
+    if (this.watchdogTimer) {
+      clearInterval(this.watchdogTimer);
+      this.watchdogTimer = null;
+    }
+  }
+
+  private startWatchdog(
+    tickIntervalMs: number = 5_000,
+    sleepThresholdMs: number = 15_000
+  ): void {
+    this.stopWatchdog();
+    this.lastWatchdogTickMs = Date.now();
+    this.watchdogTimer = setInterval(() => {
+      void this.checkWatchdogTick(Date.now(), sleepThresholdMs);
+    }, tickIntervalMs);
+    this.watchdogTimer.unref();
+  }
+
+  /**
+   * Detects Mac/laptop wake-from-sleep clock jumps or half-open dropped relays
+   * and triggers an immediate reconnect + catch-up sync with exponential backoff.
+   */
+  async checkWatchdogTick(
+    now: number = Date.now(),
+    sleepThresholdMs: number = 15_000
+  ): Promise<"wake_reconnect" | "offline_reconnect" | "healthy" | "skipped"> {
+    const gap = now - this.lastWatchdogTickMs;
+    this.lastWatchdogTickMs = now;
+
+    if (!this.activeSub || this.reconnecting) {
+      return "skipped";
+    }
+
+    const config = this.refreshConfig();
+    if (!config.security.connectionEnabled || config.relays.length === 0) {
+      return "skipped";
+    }
+
+    if (gap > sleepThresholdMs) {
+      this.reconnectAttempt = 0;
+      this.nextReconnectAllowedAt = 0;
+      await this.forceReconnect("system_wake");
+      return "wake_reconnect";
+    }
+
+    const anyConnected = this.getRelayStatus().some((r) => r.connected);
+    if (anyConnected) {
+      this.reconnectAttempt = 0;
+      return "healthy";
+    }
+
+    if (now < this.nextReconnectAllowedAt) {
+      return "skipped";
+    }
+
+    const baseDelay = Math.min(60_000, 5_000 * 2 ** this.reconnectAttempt);
+    const jitter = Math.floor(Math.random() * 1_500);
+    this.reconnectAttempt = Math.min(this.reconnectAttempt + 1, 6);
+    this.nextReconnectAllowedAt = now + baseDelay + jitter;
+
+    await this.forceReconnect("relays_disconnected");
+    return "offline_reconnect";
+  }
+
+  async forceReconnect(reason: string): Promise<void> {
+    if (this.reconnecting) return;
+    this.reconnecting = true;
+    const handlers = this.lastHandlers ?? {};
+    try {
+      const config = this.refreshConfig();
+      if (!config.security.connectionEnabled || config.relays.length === 0) {
+        return;
+      }
+
+      if (this.activeSub) {
+        this.activeSub.close(`reconnecting: ${reason}`);
+        this.activeSub = null;
+      }
+      this.pool.close(config.relays);
+      this.subscribe(handlers);
+      await this.syncNow({ maxWaitMs: 3_000, handlers });
+      handlers.onReconnect?.(reason);
+    } catch (err) {
+      handlers.onError?.(err instanceof Error ? err : new Error(String(err)));
+    } finally {
+      this.reconnecting = false;
+    }
   }
 
   resume(): SubCloser | null {
@@ -617,6 +714,7 @@ export class NostrClient {
     );
 
     this.activeSub = sub;
+    this.startWatchdog();
     return sub;
   }
 
@@ -899,6 +997,7 @@ export class NostrClient {
   }
 
   close(): void {
+    this.stopWatchdog();
     if (this.activeSub) {
       this.activeSub.close("client shutdown");
       this.activeSub = null;
