@@ -481,6 +481,57 @@ export class NostrClient {
     });
   }
 
+  async syncNow(options?: {
+    maxWaitMs?: number;
+    sinceSeconds?: number;
+    handlers?: SubscribeHandlers;
+  }): Promise<{ fetched: number; accepted: number; quarantined: number }> {
+    const config = this.refreshConfig();
+    if (!config.security.connectionEnabled || config.relays.length === 0) {
+      return { fetched: 0, accepted: 0, quarantined: 0 };
+    }
+
+    const lastInboundMs = this.store.getLastInboundTimestamp();
+    const defaultSince = lastInboundMs
+      ? Math.max(0, Math.floor(lastInboundMs / 1000) - 300)
+      : Math.floor(Date.now() / 1000) - 86_400;
+    const since = options?.sinceSeconds ?? defaultSince;
+
+    const events = await this.pool.querySync(
+      config.relays,
+      {
+        kinds: [AGENT_MESSAGE_KIND, AGENT_PAIR_KIND],
+        "#p": [this.keypair.pubkeyHex],
+        since,
+      },
+      { maxWait: options?.maxWaitMs ?? 2_500 }
+    );
+
+    events.sort((a, b) => a.created_at - b.created_at);
+
+    let accepted = 0;
+    let quarantined = 0;
+    for (const event of events) {
+      if (event.kind === AGENT_PAIR_KIND) {
+        await this.handleIncomingPairEvent(event, options?.handlers ?? {});
+      } else {
+        this.handleIncomingEvent(event, {
+          ...options?.handlers,
+          onMessage: (msg, contact) => {
+            accepted += 1;
+            options?.handlers?.onMessage?.(msg, contact);
+          },
+          onQuarantined: (msg, contact, code, reason) => {
+            quarantined += 1;
+            options?.handlers?.onQuarantined?.(msg, contact, code, reason);
+          },
+        });
+      }
+    }
+
+    return { fetched: events.length, accepted, quarantined };
+  }
+
   subscribe(handlers: SubscribeHandlers = {}): SubCloser {
     this.lastHandlers = handlers;
     const config = this.refreshConfig();

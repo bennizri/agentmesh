@@ -280,23 +280,38 @@ program
 
 program
   .command("inbox")
-  .description("Print messages stored in the local SQLite inbox")
+  .description("Sync from Nostr relays and print messages stored in the local SQLite inbox")
   .option("--all", "Include already-read messages", false)
   .option("--thread <threadId>", "Filter by thread ID")
-  .action((opts: { all?: boolean; thread?: string }) => {
+  .option("--no-sync", "Read local SQLite only without querying Nostr relays")
+  .action(async (opts: { all?: boolean; thread?: string; sync?: boolean }) => {
     const homeDir = getNodeHome();
     const config = loadConfig(homeDir);
     const store = new MessageStore(getDatabasePath(homeDir));
 
     try {
+      if (opts.sync !== false && config.security.connectionEnabled) {
+        const nostr = new NostrClient({ config, store, homeDir });
+        try {
+          await nostr.syncNow({ maxWaitMs: 3_000 });
+        } finally {
+          nostr.close();
+        }
+      }
+
       const messages = store.readMessages({
         unreadOnly: !opts.all,
         threadId: opts.thread,
         markAsRead: false,
       });
 
+      const pendingCount = store.getQuarantinedCount();
+
       if (messages.length === 0) {
         console.log(opts.all ? "Inbox is empty." : "No unread messages.");
+        if (pendingCount > 0) {
+          console.log(`(${pendingCount} quarantined message(s) awaiting approval — run "agentmesh pending")`);
+        }
         return;
       }
 
@@ -308,6 +323,9 @@ program
           `[${new Date(msg.timestamp).toISOString()}] (${readTag}) ${msg.type} from ${sender} | thread=${msg.threadId} hops=${msg.hops}/${msg.maxHops}`
         );
         console.log(`  ${msg.payload}`);
+      }
+      if (pendingCount > 0) {
+        console.log(`\n(${pendingCount} quarantined message(s) awaiting approval — run "agentmesh pending")`);
       }
     } finally {
       store.close();

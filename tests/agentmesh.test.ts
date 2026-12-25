@@ -711,6 +711,31 @@ describe("agentmesh MVP", () => {
         body: JSON.stringify({ to: cfgGuest.npub, type: "STATUS", payload: "ping" }),
       });
       assert.equal(sendWhileOff.status, 400);
+
+      // 6. On-demand syncNow() pulls messages sent while receiver wasn't subscribed
+      const homeOffline = path.join(tmpRoot, "sync-offline");
+      const cfgOffline = initIdentity({ name: "offline-peer", relays: [relay.url], homeDir: homeOffline });
+      addContact({ name: "danny-mac", npub: cfgGuest.npub, trust: "COLLEAGUE", homeDir: homeOffline });
+      addContact({ name: "offline-peer", npub: cfgOffline.npub, trust: "COLLEAGUE", homeDir: homeGuest });
+
+      const sendToOffline = await guestApi("/api/send", {
+        method: "POST",
+        body: JSON.stringify({ to: cfgOffline.npub, type: "QUESTION", payload: "Catch-up ping while offline!" }),
+      });
+      assert.equal(sendToOffline.status, 200);
+
+      const offlineStore = new MessageStore(getDatabasePath(homeOffline));
+      const offlineClient = new NostrClient({ store: offlineStore, homeDir: homeOffline });
+      try {
+        const synced = await offlineClient.syncNow({ maxWaitMs: 2_000 });
+        assert.equal(synced.accepted, 1);
+        const pulled = offlineStore.readMessages({ unreadOnly: true });
+        assert.equal(pulled.length, 1);
+        assert.equal(pulled[0]?.payload, "Catch-up ping while offline!");
+      } finally {
+        offlineClient.close();
+        offlineStore.close();
+      }
     } finally {
       await uiHost.close();
       await uiGuest.close();

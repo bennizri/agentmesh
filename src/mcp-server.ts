@@ -255,6 +255,16 @@ export async function startMcpServer(homeDir: string = getNodeHome()): Promise<v
     },
     async ({ unreadOnly, threadId }) => {
       try {
+        // Pull any missed events from relays before reading SQLite so dropped
+        // WebSockets or cold starts never miss messages.
+        try {
+          await nostr.syncNow({ maxWaitMs: 2_000 });
+        } catch (syncErr) {
+          logStderr(
+            `Sync warning before read_messages: ${syncErr instanceof Error ? syncErr.message : String(syncErr)}`
+          );
+        }
+
         const latest = nostr.refreshConfig();
         const messages = store.readMessages({
           unreadOnly: unreadOnly ?? true,

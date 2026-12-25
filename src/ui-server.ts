@@ -210,6 +210,15 @@ export async function startUiServer(
     nostr.subscribe(subscribeHandlers);
   }
 
+  // Periodic background relay catch-up in case a public relay silently drops
+  // an idle WebSocket subscription without emitting close.
+  const relayCatchup = setInterval(() => {
+    if (nostr.refreshConfig().security.connectionEnabled) {
+      void nostr.syncNow({ maxWaitMs: 2_500, handlers: subscribeHandlers }).catch(() => {});
+    }
+  }, 15_000);
+  relayCatchup.unref();
+
   // Watch SQLite + config.json so changes made by sibling processes (like
   // `agentmesh mcp` in Claude/T3 or CLI commands) push live to open UI tabs.
   const configPath = getConfigPath(homeDir);
@@ -564,6 +573,7 @@ export async function startUiServer(
   const close = async () => {
     if (closed) return;
     closed = true;
+    clearInterval(relayCatchup);
     clearInterval(syncWatcher);
     for (const client of sseClients) {
       try {
