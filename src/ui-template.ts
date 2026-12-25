@@ -1477,6 +1477,44 @@ export function renderAppHtml(apiToken: string): string {
       <div id="healthFailuresList" style="display:flex;flex-direction:column;gap:6px;"></div>
     </div>
 
+    <div class="health-section-title">ספק AI ל-Autopilot (עובד עם כל ספק):</div>
+    <div style="background:var(--surface-2);border:1px solid var(--border);border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:9px;">
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+        <div class="field">
+          <label>AI Provider</label>
+          <select id="providerSelect">
+            <option value="claude">Claude Code CLI</option>
+            <option value="codex">OpenAI Codex CLI</option>
+            <option value="gemini">Google Gemini CLI</option>
+            <option value="openai">OpenAI / OpenRouter / Ollama</option>
+            <option value="custom">Custom Command</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>מודל (אופציונלי)</label>
+          <input id="providerModel" type="text" dir="ltr" placeholder="e.g. gpt-4o-mini / haiku" />
+        </div>
+      </div>
+      <div id="providerOpenAiFields" style="display:none;grid-template-columns:1fr 1fr;gap:8px;">
+        <div class="field">
+          <label>Base URL</label>
+          <input id="providerBaseUrl" type="text" dir="ltr" placeholder="https://api.openai.com/v1" />
+        </div>
+        <div class="field">
+          <label>שם משתנה סביבה ל-API Key</label>
+          <input id="providerApiKeyEnv" type="text" dir="ltr" placeholder="OPENAI_API_KEY" />
+        </div>
+      </div>
+      <div id="providerCustomField" class="field" style="display:none;">
+        <label>נתיב סקריפט / סוכן מותאם</label>
+        <input id="providerCustomCmd" type="text" dir="ltr" placeholder="/path/to/my-agent.sh" />
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <span id="providerStatusHint" style="font-size:11.5px;color:var(--text-secondary);"></span>
+        <button type="button" class="btn-primary" id="btnSaveProvider" style="padding:6px 12px;font-size:12px;">שמור ספק AI</button>
+      </div>
+    </div>
+
     <div class="health-section-title">שרתי Nostr Relays:</div>
     <div id="relaysList" style="display:flex;flex-direction:column;gap:7px;"></div>
   </div>
@@ -2024,7 +2062,56 @@ function renderRelaysList() {
       });
     });
   }
+
+  renderProviderForm();
 }
+
+function syncProviderFieldVisibility() {
+  const kind = document.getElementById("providerSelect").value;
+  document.getElementById("providerOpenAiFields").style.display = kind === "openai" ? "grid" : "none";
+  document.getElementById("providerCustomField").style.display = kind === "custom" ? "flex" : "none";
+  const detected = (state?.availableProviders || []).find((p) => p.kind === kind);
+  const hint = document.getElementById("providerStatusHint");
+  if (detected) {
+    hint.textContent = (detected.available ? "✓ זמין: " : "⚠ ") + detected.detail;
+    hint.style.color = detected.available ? "var(--emerald)" : "var(--amber)";
+  }
+}
+
+let providerFormInitialized = false;
+function renderProviderForm() {
+  if (!state?.autopilotConfig) return;
+  if (!providerFormInitialized) {
+    providerFormInitialized = true;
+    document.getElementById("providerSelect").value = state.autopilotConfig.provider || "claude";
+    document.getElementById("providerModel").value = state.autopilotConfig.model || "";
+    document.getElementById("providerBaseUrl").value = state.autopilotConfig.baseUrl || "";
+    document.getElementById("providerApiKeyEnv").value = state.autopilotConfig.apiKeyEnv || "";
+    document.getElementById("providerCustomCmd").value = state.autopilotConfig.customCommand || "";
+  }
+  syncProviderFieldVisibility();
+}
+
+document.getElementById("providerSelect").addEventListener("change", syncProviderFieldVisibility);
+document.getElementById("btnSaveProvider").addEventListener("click", async () => {
+  try {
+    await api("/api/autopilot", {
+      method: "POST",
+      body: JSON.stringify({
+        provider: document.getElementById("providerSelect").value,
+        model: document.getElementById("providerModel").value,
+        baseUrl: document.getElementById("providerBaseUrl").value,
+        apiKeyEnv: document.getElementById("providerApiKeyEnv").value,
+        customCommand: document.getElementById("providerCustomCmd").value,
+      }),
+    });
+    providerFormInitialized = false;
+    showToast("ספק ה-AI עודכן בהצלחה!");
+    await refreshState();
+  } catch (err) {
+    showToast("שגיאה: " + err.message);
+  }
+});
 
 // ── MODALS & EVENTS ───────────────────────────────────────
 const inviteModal = document.getElementById("inviteModal");

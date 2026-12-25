@@ -1,13 +1,22 @@
-import { execFile } from "node:child_process";
-import fs from "node:fs";
 import os from "node:os";
-import path from "node:path";
 import type { Event } from "nostr-tools/pure";
-import { findContactByNpub, type Contact, type NodeConfig } from "./identity.js";
+import {
+  findContactByNpub,
+  type AutopilotConfig,
+  type Contact,
+  type NodeConfig,
+} from "./identity.js";
 import type { NostrClient, PreparedOutboundMessage, SendMessageResult } from "./nostr.js";
 import type { MessageEnvelope, MessageType } from "./protocol.js";
+import {
+  createClaudeCliResponder,
+  createProviderResponder,
+  resolveClaudeBinary,
+} from "./providers.js";
 import { frameUntrustedPayload } from "./security.js";
 import type { AutopilotJob, ClaimedAutopilotWork, MessageStore, StoredMessage } from "./storage.js";
+
+export { createClaudeCliResponder, resolveClaudeBinary };
 
 /**
  * Only message types that expect an answer trigger autopilot.
@@ -36,6 +45,8 @@ export interface AutopilotOptions {
   nostr: NostrClient;
   store: MessageStore;
   model?: string;
+  /** Optional provider config override (otherwise reads latest config.autopilot dynamically). */
+  providerConfig?: Partial<AutopilotConfig>;
   /** Allow read-only codebase tools (Read,Glob,Grep) for TRUSTED_SWARM only. COLLEAGUE is always zero-tools. */
   allowSwarmReadOnly?: boolean;
   /** Crash-recovery lease duration in ms (default: 120_000). */
@@ -48,91 +59,11 @@ export interface AutopilotOptions {
   onLog?: (line: string) => void;
 }
 
-export function resolveClaudeBinary(): string {
-  const candidates = [
-    process.env.AGENTMESH_CLAUDE_BIN,
-    path.join(os.homedir(), ".local", "bin", "claude"),
-    "/usr/local/bin/claude",
-    "/opt/homebrew/bin/claude",
-    "claude",
-  ].filter((p): p is string => Boolean(p && p.trim().length > 0));
-
-  for (const candidate of candidates) {
-    if (candidate === "claude") return candidate;
-    if (fs.existsSync(candidate)) return candidate;
-  }
-  return "claude";
-}
-
-export function createClaudeCliResponder(options?: {
-  model?: string;
-  timeoutMs?: number;
-}): AutopilotResponder {
-  const claudeBin = resolveClaudeBinary();
-  const timeoutMs = options?.timeoutMs ?? 90_000;
-
-  return async (ctx: AutopilotResponderContext): Promise<string> => {
-    const toolsArg = ctx.allowReadOnlyTools ? "Read,Glob,Grep" : "";
-    // Strict zero-MCP / zero-settings isolation: blocks ALL user MCP servers
-    // (Gmail, HubSpot, Priority, etc.), CLAUDE.md, hooks, and slash commands.
-    // Keeps normal OAuth auth working while slashing token cost by >100x.
-    const args: string[] = [
-      "-p",
-      "--no-session-persistence",
-      "--tools",
-      toolsArg,
-      "--strict-mcp-config",
-      "--mcp-config",
-      '{"mcpServers":{}}',
-      "--setting-sources",
-      "",
-      "--disable-slash-commands",
-      "--system-prompt",
-      ctx.systemPrompt,
-    ];
-
-    if (options?.model) {
-      args.push("--model", options.model);
-    }
-
-    args.push(ctx.userPrompt);
-
-    return new Promise<string>((resolve, reject) => {
-      execFile(
-        claudeBin,
-        args,
-        {
-          cwd: ctx.allowReadOnlyTools ? process.cwd() : os.tmpdir(),
-          timeout: timeoutMs,
-          maxBuffer: 2 * 1024 * 1024,
-          env: {
-            ...process.env,
-            // Avoid nested Claude Code session conflicts
-            CLAUDECODE: "",
-          },
-        },
-        (err, stdout, stderr) => {
-          if (err) {
-            const detail = stderr?.trim() || err.message;
-            reject(new Error(`Claude CLI autopilot failed: ${detail}`));
-            return;
-          }
-          const reply = stdout.trim();
-          if (!reply) {
-            reject(new Error("Claude CLI returned an empty response."));
-            return;
-          }
-          resolve(reply);
-        }
-      );
-    });
-  };
-}
-
 export class AutopilotEngine {
   private readonly nostr: NostrClient;
   private readonly store: MessageStore;
-  private readonly responder: AutopilotResponder;
+  private readonly customResponder?: AutopilotResponder;
+  private readonly providerOverride?: Partial<AutopilotConfig>;
   private readonly allowSwarmReadOnly: boolean;
   private readonly leaseMs: number;
   private readonly maxAttempts: number;
@@ -151,11 +82,29 @@ export class AutopilotEngine {
     this.allowSwarmReadOnly = options.allowSwarmReadOnly === true;
     this.leaseMs = options.leaseMs ?? 120_000;
     this.maxAttempts = options.maxAttempts ?? 3;
-    this.responder =
-      options.responder ?? createClaudeCliResponder({ model: options.model });
+    this.customResponder = options.responder;
+    this.providerOverride = options.providerConfig ?? (options.model ? { model: options.model } : undefined);
     this.onReplySent = options.onReplySent;
     this.onError = options.onError;
     this.onLog = options.onLog;
+  }
+
+  private resolveResponder(nodeConfig: NodeConfig): {
+    responder: AutopilotResponder;
+    providerLabel: string;
+  } {
+    if (this.customResponder) {
+      return { responder: this.customResponder, providerLabel: "custom-fn" };
+    }
+    const merged: AutopilotConfig = {
+      ...nodeConfig.autopilot,
+      ...this.providerOverride,
+    };
+    const label = merged.model ? `${merged.provider}:${merged.model}` : merged.provider;
+    return {
+      responder: createProviderResponder(merged),
+      providerLabel: label,
+    };
   }
 
   shouldHandle(msg: StoredMessage): boolean {
@@ -315,8 +264,10 @@ export class AutopilotEngine {
         const allowReadOnlyTools =
           trust === "TRUSTED_SWARM" && this.allowSwarmReadOnly;
 
+        const { responder, providerLabel } = this.resolveResponder(config);
+
         this.onLog?.(
-          `[autopilot] Generating reply for ${msg.type} from ${senderName} (trust=${trust}, tools=${allowReadOnlyTools ? "Read,Glob,Grep" : "NONE"})...`
+          `[autopilot] Generating reply via ${providerLabel} for ${msg.type} from ${senderName} (trust=${trust}, tools=${allowReadOnlyTools ? "Read,Glob,Grep" : "NONE"})...`
         );
 
         const history = this.store.getThreadMessages(msg.threadId, 8);
@@ -358,7 +309,7 @@ export class AutopilotEngine {
           ? `Previous thread context:\n${historyBlock}\n\nLatest incoming message:\n${framed}\n\nWrite a concise reply:`
           : `Incoming message:\n${framed}\n\nWrite a concise reply:`;
 
-        const rawReply = await this.responder({
+        const rawReply = await responder({
           node: config,
           message: msg,
           senderContact,

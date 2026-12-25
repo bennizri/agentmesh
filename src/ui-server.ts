@@ -23,12 +23,15 @@ import {
   getConfigPath,
   getDatabasePath,
   getNodeHome,
+  isValidAutopilotProvider,
   isValidTrustLevel,
   loadConfig,
   removeContact,
   setAutopilotEnabled,
   setConnectionEnabled,
+  updateAutopilotConfig,
   updateContact,
+  type AutopilotConfig,
   type Contact,
   type TrustLevel,
 } from "./identity.js";
@@ -40,6 +43,7 @@ import {
   revokeInvite,
 } from "./pairing.js";
 import { isValidMessageType, MESSAGE_TYPES } from "./protocol.js";
+import { detectAvailableProviders } from "./providers.js";
 import { MessageStore, type StoredMessage } from "./storage.js";
 import { renderAppHtml } from "./ui-template.js";
 
@@ -320,6 +324,8 @@ export async function startUiServer(
       },
       connectionEnabled: latest.security.connectionEnabled,
       autopilotEnabled: latest.security.autopilotEnabled,
+      autopilotConfig: latest.autopilot,
+      availableProviders: detectAvailableProviders(latest.autopilot),
       subscribed: nostr.isSubscribed(),
       relayStatus: nostr.getRelayStatus(),
       security: latest.security,
@@ -422,18 +428,41 @@ export async function startUiServer(
 
       if (method === "POST" && pathname === "/api/autopilot") {
         const body = await readJsonBody(req);
-        if (typeof body.enabled !== "boolean") {
-          sendJson(res, 400, { error: "Field 'enabled' (boolean) is required." });
-          return;
+        if (typeof body.enabled === "boolean") {
+          setAutopilotEnabled(body.enabled, homeDir);
         }
-        setAutopilotEnabled(body.enabled, homeDir);
-        nostr.refreshConfig();
-        if (body.enabled) {
+        const patch: Partial<AutopilotConfig> = {};
+        if (typeof body.provider === "string") {
+          if (!isValidAutopilotProvider(body.provider)) {
+            sendJson(res, 400, { error: `Invalid provider "${body.provider}".` });
+            return;
+          }
+          patch.provider = body.provider;
+        }
+        if ("model" in body) {
+          patch.model = typeof body.model === "string" ? body.model : undefined;
+        }
+        if ("baseUrl" in body) {
+          patch.baseUrl = typeof body.baseUrl === "string" ? body.baseUrl : undefined;
+        }
+        if ("apiKeyEnv" in body) {
+          patch.apiKeyEnv = typeof body.apiKeyEnv === "string" ? body.apiKeyEnv : undefined;
+        }
+        if ("customCommand" in body) {
+          patch.customCommand =
+            typeof body.customCommand === "string" ? body.customCommand : undefined;
+        }
+        if (Object.keys(patch).length > 0) {
+          updateAutopilotConfig(patch, homeDir);
+        }
+
+        const updatedCfg = nostr.refreshConfig();
+        if (updatedCfg.security.autopilotEnabled) {
           autopilot.startPolling({ intervalMs: 1_500, sinceTimestamp: Date.now() - 5_000 });
         } else {
           autopilot.stopPolling();
         }
-        broadcast("state_changed", { reason: "autopilot_toggled", enabled: body.enabled });
+        broadcast("state_changed", { reason: "autopilot_updated" });
         sendJson(res, 200, buildStatePayload());
         return;
       }

@@ -136,6 +136,15 @@ export interface JoinInviteResult {
   failedRelays: Array<{ relay: string; error: string }>;
 }
 
+export interface WaitForMessageOptions {
+  threadId?: string;
+  from?: string;
+  types?: MessageType[];
+  timeoutMs?: number;
+  includeExistingUnread?: boolean;
+  markAsRead?: boolean;
+}
+
 function withTimeout<T>(
   promise: Promise<T>,
   timeoutMs: number,
@@ -716,6 +725,119 @@ export class NostrClient {
     this.activeSub = sub;
     this.startWatchdog();
     return sub;
+  }
+
+  /**
+   * Blocks until a matching accepted inbound message arrives (either live over
+   * Nostr or persisted into SQLite by a sibling process like `agentmesh ui`).
+   * Returns `null` on timeout.
+   */
+  async waitForMessage(
+    options: WaitForMessageOptions = {}
+  ): Promise<StoredMessage | null> {
+    const config = this.refreshConfig();
+    if (!config.security.connectionEnabled) {
+      throw new Error("AgentMesh node is currently OFFLINE.");
+    }
+
+    const timeoutMs = Math.max(500, Math.min(options.timeoutMs ?? 120_000, 600_000));
+    const includeExistingUnread = options.includeExistingUnread ?? true;
+    const markAsRead = options.markAsRead ?? true;
+    const startedAt = Date.now();
+
+    let expectedFromNpub: string | undefined;
+    if (options.from?.trim()) {
+      expectedFromNpub = resolveRecipient(options.from, config).npub;
+    }
+
+    const matches = (msg: StoredMessage): boolean => {
+      if (msg.direction !== "inbound" || msg.status !== "accepted") return false;
+      if (options.threadId && msg.threadId !== options.threadId) return false;
+      if (expectedFromNpub && msg.fromNpub !== expectedFromNpub) return false;
+      if (options.types && options.types.length > 0 && !options.types.includes(msg.type)) {
+        return false;
+      }
+      if (!includeExistingUnread && msg.createdAt < startedAt) return false;
+      return true;
+    };
+
+    const findMatchingInStore = (): StoredMessage | null => {
+      const candidates = this.store.readMessages({
+        unreadOnly: true,
+        threadId: options.threadId,
+        markAsRead: false,
+        limit: 50,
+      });
+      const found = candidates.find(matches) ?? null;
+      if (found && markAsRead) {
+        this.store.markMessageRead(found.id);
+      }
+      return found;
+    };
+
+    // Fast path: sync relays once and check if a matching unread message is already here
+    try {
+      await this.syncNow({ maxWaitMs: Math.min(2_000, timeoutMs) });
+    } catch {
+      // Continue waiting live
+    }
+    const immediate = findMatchingInStore();
+    if (immediate) return immediate;
+
+    return new Promise<StoredMessage | null>((resolve) => {
+      let settled = false;
+      let tempSub: SubCloser | null = null;
+      let pollTimer: NodeJS.Timeout | null = null;
+      let timeoutTimer: NodeJS.Timeout | null = null;
+
+      const finish = (result: StoredMessage | null) => {
+        if (settled) return;
+        settled = true;
+        if (timeoutTimer) clearTimeout(timeoutTimer);
+        if (pollTimer) clearInterval(pollTimer);
+        if (tempSub) {
+          try {
+            tempSub.close("waitForMessage complete");
+          } catch {
+            // ignore
+          }
+        }
+        resolve(result);
+      };
+
+      timeoutTimer = setTimeout(() => finish(null), timeoutMs);
+
+      // If this client isn't already subscribed, open a temporary live subscription
+      if (!this.activeSub && config.relays.length > 0) {
+        tempSub = this.pool.subscribeMany(
+          config.relays,
+          {
+            kinds: [AGENT_MESSAGE_KIND],
+            "#p": [this.keypair.pubkeyHex],
+            since: Math.floor(startedAt / 1000) - 60,
+          },
+          {
+            onevent: (event: Event) => {
+              this.handleIncomingEvent(event, {
+                onMessage: (msg) => {
+                  if (matches(msg)) {
+                    if (markAsRead) this.store.markMessageRead(msg.id);
+                    finish(msg);
+                  }
+                },
+              });
+            },
+          }
+        );
+      }
+
+      // Also poll SQLite every 400ms so messages written by this client's existing
+      // subscription OR a sibling process (`agentmesh ui`/`autopilot`) wake us up immediately.
+      pollTimer = setInterval(() => {
+        const hit = findMatchingInStore();
+        if (hit) finish(hit);
+      }, 400);
+    });
   }
 
   private async handleIncomingPairEvent(

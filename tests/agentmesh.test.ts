@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -25,6 +26,7 @@ import {
   DEFAULT_MAX_HOPS,
   parseAndValidateEnvelope,
 } from "../src/protocol.js";
+import { createProviderResponder } from "../src/providers.js";
 import { PeerRateLimiter, scanForSecrets } from "../src/security.js";
 import { MessageStore } from "../src/storage.js";
 import { startUiServer } from "../src/ui-server.js";
@@ -409,6 +411,7 @@ describe("agentmesh MVP", () => {
         "list_contacts",
         "read_messages",
         "send_message",
+        "wait_for_message",
       ]);
 
       const idRes = await mcpA.callTool({ name: "get_my_identity", arguments: {} });
@@ -468,9 +471,128 @@ describe("agentmesh MVP", () => {
       assert.equal(inbox.messages[0]?.fromName, "mcp-alpha");
       assert.equal(inbox.messages[0]?.fromTrust, "COLLEAGUE");
       assert.equal(inbox.messages[0]?.threadId, sent.threadId);
+
+      // Test live wait_for_message wakeup: A waits on sent.threadId while B replies 150ms later
+      const waitPromise = mcpA.callTool({
+        name: "wait_for_message",
+        arguments: { threadId: sent.threadId, from: "mcp-beta", timeoutSeconds: 10 },
+      });
+
+      await new Promise((r) => setTimeout(r, 150));
+      await mcpB.callTool({
+        name: "send_message",
+        arguments: {
+          to: "mcp-alpha",
+          type: "ANSWER",
+          threadId: sent.threadId,
+          payload: "Live wakeup reply from Beta!",
+        },
+      });
+
+      const waitRes = await waitPromise;
+      const waitText =
+        (waitRes.content as Array<{ type: string; text: string }>)[0]?.text ?? "";
+      const woken = JSON.parse(waitText) as {
+        timedOut: boolean;
+        message: { payload: string; threadId: string; fromName: string } | null;
+      };
+      assert.equal(woken.timedOut, false);
+      assert.equal(woken.message?.threadId, sent.threadId);
+      assert.equal(woken.message?.fromName, "mcp-beta");
+      assert.ok(woken.message?.payload.includes("Live wakeup reply from Beta!"));
     } finally {
       await mcpA.close();
       await mcpB.close();
+    }
+  });
+
+  it("supports provider-agnostic autopilot via OpenAI-compatible HTTP API and custom command", async () => {
+    // 1. Mock local OpenAI-compatible HTTP server (like Ollama / OpenAI / OpenRouter)
+    let capturedModel = "";
+    const mockOpenAi = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf-8")) as {
+          model: string;
+          messages: Array<{ role: string; content: string }>;
+        };
+        capturedModel = body.model;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            choices: [
+              { message: { role: "assistant", content: "Hello from OpenAI-compat provider!" } },
+            ],
+          })
+        );
+      });
+    });
+    await new Promise<void>((resolve) => mockOpenAi.listen(0, "127.0.0.1", () => resolve()));
+    const addr = mockOpenAi.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+
+    try {
+      const openAiResponder = createProviderResponder({
+        provider: "openai",
+        model: "llama3.2",
+        baseUrl: `http://127.0.0.1:${port}/v1`,
+      });
+      const fakeCfg = initIdentity({
+        name: "prov-node",
+        relays: [relay.url],
+        homeDir: path.join(tmpRoot, "prov-node"),
+      });
+      const fakeMsg = {
+        id: "m1",
+        nostrEventId: "e1",
+        threadId: "t1",
+        direction: "inbound" as const,
+        type: "QUESTION" as const,
+        fromNpub: fakeCfg.npub,
+        toNpub: fakeCfg.npub,
+        hops: 0,
+        maxHops: 6,
+        payload: "hi",
+        timestamp: Date.now(),
+        read: false,
+        status: "accepted" as const,
+        createdAt: Date.now(),
+      };
+
+      const reply1 = await openAiResponder({
+        node: fakeCfg,
+        message: fakeMsg,
+        threadHistory: [],
+        systemPrompt: "sys",
+        userPrompt: "usr",
+        allowReadOnlyTools: false,
+      });
+      assert.equal(capturedModel, "llama3.2");
+      assert.equal(reply1, "Hello from OpenAI-compat provider!");
+
+      // 2. Custom executable provider (reads prompt from stdin, writes reply to stdout)
+      const scriptPath = path.join(tmpRoot, "custom-agent.sh");
+      fs.writeFileSync(
+        scriptPath,
+        "#!/bin/sh\necho \"Custom agent saw thread=$AGENTMESH_THREAD_ID\"\n",
+        { mode: 0o755 }
+      );
+      const customResponder = createProviderResponder({
+        provider: "custom",
+        customCommand: scriptPath,
+      });
+      const reply2 = await customResponder({
+        node: fakeCfg,
+        message: fakeMsg,
+        threadHistory: [],
+        systemPrompt: "sys",
+        userPrompt: "usr",
+        allowReadOnlyTools: false,
+      });
+      assert.equal(reply2, "Custom agent saw thread=t1");
+    } finally {
+      await new Promise<void>((resolve) => mockOpenAi.close(() => resolve()));
     }
   });
 

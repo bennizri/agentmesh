@@ -7,6 +7,36 @@ import * as nip19 from "nostr-tools/nip19";
 export const TRUST_LEVELS = ["TRUSTED_SWARM", "COLLEAGUE"] as const;
 export type TrustLevel = (typeof TRUST_LEVELS)[number];
 
+export const AUTOPILOT_PROVIDERS = [
+  "claude",
+  "codex",
+  "gemini",
+  "openai",
+  "custom",
+] as const;
+export type AutopilotProviderKind = (typeof AUTOPILOT_PROVIDERS)[number];
+
+export interface AutopilotConfig {
+  provider: AutopilotProviderKind;
+  model?: string;
+  /** Base URL for OpenAI-compatible APIs (OpenAI, OpenRouter, Groq, Ollama, etc.). */
+  baseUrl?: string;
+  /** Name of the environment variable holding the API key (never store raw keys here). */
+  apiKeyEnv?: string;
+  /** Executable path for provider === "custom". */
+  customCommand?: string;
+}
+
+export const DEFAULT_AUTOPILOT_CONFIG: Readonly<AutopilotConfig> = {
+  provider: "claude",
+};
+
+export function isValidAutopilotProvider(
+  value: string
+): value is AutopilotProviderKind {
+  return (AUTOPILOT_PROVIDERS as readonly string[]).includes(value);
+}
+
 export const DEFAULT_RELAYS: readonly string[] = [
   "wss://nos.lol",
   "wss://relay.damus.io",
@@ -72,6 +102,7 @@ export interface NodeConfig {
   contacts: Contact[];
   invites: PendingInvite[];
   security: SecurityConfig;
+  autopilot: AutopilotConfig;
   createdAt: number;
 }
 
@@ -250,6 +281,32 @@ export function loadConfig(homeDir: string = getNodeHome()): NodeConfig {
         : DEFAULT_SECURITY_CONFIG.quarantineColleagueTasks,
   };
 
+  const rawAutopilot = (cfg.autopilot ?? {}) as Partial<AutopilotConfig>;
+  const autopilot: AutopilotConfig = {
+    provider:
+      typeof rawAutopilot.provider === "string" &&
+      isValidAutopilotProvider(rawAutopilot.provider)
+        ? rawAutopilot.provider
+        : DEFAULT_AUTOPILOT_CONFIG.provider,
+    model:
+      typeof rawAutopilot.model === "string" && rawAutopilot.model.trim()
+        ? rawAutopilot.model.trim()
+        : undefined,
+    baseUrl:
+      typeof rawAutopilot.baseUrl === "string" && rawAutopilot.baseUrl.trim()
+        ? rawAutopilot.baseUrl.trim()
+        : undefined,
+    apiKeyEnv:
+      typeof rawAutopilot.apiKeyEnv === "string" && rawAutopilot.apiKeyEnv.trim()
+        ? rawAutopilot.apiKeyEnv.trim()
+        : undefined,
+    customCommand:
+      typeof rawAutopilot.customCommand === "string" &&
+      rawAutopilot.customCommand.trim()
+        ? rawAutopilot.customCommand.trim()
+        : undefined,
+  };
+
   const normalized: NodeConfig = {
     version: 1,
     name: cfg.name,
@@ -284,6 +341,7 @@ export function loadConfig(homeDir: string = getNodeHome()): NodeConfig {
           }))
       : [],
     security,
+    autopilot,
     createdAt: typeof cfg.createdAt === "number" ? cfg.createdAt : Date.now(),
   };
 
@@ -336,6 +394,7 @@ export function initIdentity(options: InitIdentityOptions): NodeConfig {
     contacts: [],
     invites: [],
     security: { ...DEFAULT_SECURITY_CONFIG },
+    autopilot: { ...DEFAULT_AUTOPILOT_CONFIG },
     createdAt: Date.now(),
   };
 
@@ -484,6 +543,41 @@ export function setAutopilotEnabled(
 ): NodeConfig {
   const config = loadConfig(homeDir);
   config.security.autopilotEnabled = enabled;
+  saveConfig(config, homeDir);
+  return config;
+}
+
+export function updateAutopilotConfig(
+  patch: Partial<AutopilotConfig>,
+  homeDir: string = getNodeHome()
+): NodeConfig {
+  const config = loadConfig(homeDir);
+  if (patch.provider !== undefined) {
+    if (!isValidAutopilotProvider(patch.provider)) {
+      throw new Error(
+        `Invalid autopilot provider "${String(patch.provider)}". Expected one of: ${AUTOPILOT_PROVIDERS.join(", ")}`
+      );
+    }
+    config.autopilot.provider = patch.provider;
+  }
+  if ("model" in patch) {
+    config.autopilot.model = patch.model?.trim() || undefined;
+  }
+  if ("baseUrl" in patch) {
+    config.autopilot.baseUrl = patch.baseUrl?.trim() || undefined;
+  }
+  if ("apiKeyEnv" in patch) {
+    const envName = patch.apiKeyEnv?.trim() || undefined;
+    if (envName && !/^[A-Z_][A-Z0-9_]*$/i.test(envName)) {
+      throw new Error(
+        `apiKeyEnv must be an environment variable name (e.g. OPENAI_API_KEY), never a raw secret key.`
+      );
+    }
+    config.autopilot.apiKeyEnv = envName;
+  }
+  if ("customCommand" in patch) {
+    config.autopilot.customCommand = patch.customCommand?.trim() || undefined;
+  }
   saveConfig(config, homeDir);
   return config;
 }

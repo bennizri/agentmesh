@@ -4,17 +4,20 @@ import { Command } from "commander";
 import { AutopilotEngine } from "./autopilot.js";
 import {
   addContact,
+  AUTOPILOT_PROVIDERS,
   configExists,
   findContactByNpub,
   getConfigPath,
   getDatabasePath,
   getNodeHome,
   initIdentity,
+  isValidAutopilotProvider,
   isValidTrustLevel,
   loadConfig,
   parseCommaSeparated,
   setContactBlocked,
   TRUST_LEVELS,
+  type AutopilotConfig,
 } from "./identity.js";
 import { startMcpServer } from "./mcp-server.js";
 import { NostrClient } from "./nostr.js";
@@ -255,11 +258,93 @@ program
   });
 
 program
+  .command("wait")
+  .description(
+    "Block and wait live until a matching incoming message arrives (exits 0 on message, 124 on timeout)"
+  )
+  .option("--thread <threadId>", "Wait for a message on a specific thread ID")
+  .option("--from <nameOrNpub>", "Wait for a message from a specific contact or npub")
+  .option("--timeout <seconds>", "Maximum seconds to wait", "120")
+  .option("--json", "Output raw JSON instead of formatted text", false)
+  .action(
+    async (opts: {
+      thread?: string;
+      from?: string;
+      timeout: string;
+      json?: boolean;
+    }) => {
+      const timeoutSec = Number.parseInt(opts.timeout, 10);
+      if (!Number.isInteger(timeoutSec) || timeoutSec < 1) {
+        throw new Error("--timeout must be a positive integer (seconds).");
+      }
+
+      const homeDir = getNodeHome();
+      const config = loadConfig(homeDir);
+      const store = new MessageStore(getDatabasePath(homeDir));
+      const nostr = new NostrClient({ config, store, homeDir });
+
+      try {
+        const msg = await nostr.waitForMessage({
+          threadId: opts.thread,
+          from: opts.from,
+          timeoutMs: timeoutSec * 1000,
+          includeExistingUnread: true,
+          markAsRead: true,
+        });
+
+        if (!msg) {
+          if (opts.json) {
+            console.log(JSON.stringify({ timedOut: true, message: null }));
+          } else {
+            console.error(`Timed out after ${timeoutSec}s with no matching message.`);
+          }
+          process.exitCode = 124;
+          return;
+        }
+
+        const contact = findContactByNpub(msg.fromNpub, nostr.refreshConfig());
+        if (opts.json) {
+          console.log(
+            JSON.stringify(
+              {
+                timedOut: false,
+                message: {
+                  ...msg,
+                  fromName: contact?.name ?? null,
+                  fromTrust: contact?.trust ?? "UNKNOWN",
+                },
+              },
+              null,
+              2
+            )
+          );
+          return;
+        }
+
+        const sender = contact ? `${contact.name} [${contact.trust}]` : msg.fromNpub;
+        console.log(`[${new Date(msg.timestamp).toISOString()}] ${msg.type} from ${sender}`);
+        console.log(`  Thread: ${msg.threadId} (hops: ${msg.hops}/${msg.maxHops})`);
+        console.log(`  Body:   ${msg.payload}`);
+      } finally {
+        nostr.close();
+        store.close();
+      }
+    }
+  );
+
+program
   .command("autopilot")
   .description(
-    "Listen 24/7 on Nostr and automatically reply to accepted QUESTION/TASK messages via headless Claude CLI (zero-tools safe mode for COLLEAGUE)"
+    "Listen 24/7 on Nostr and automatically reply to accepted QUESTION/TASK messages via any configured AI provider (zero-tools safe mode for COLLEAGUE)"
   )
-  .option("--model <model>", "Optional Claude model override")
+  .option(
+    "--provider <provider>",
+    `AI provider override: ${AUTOPILOT_PROVIDERS.join(" | ")}`
+  )
+  .option("--model <model>", "Optional model override")
+  .option("--base-url <url>", "OpenAI-compatible base URL (for --provider openai, e.g. Ollama)")
+  .option("--api-key-env <envVar>", "Env var name holding API key (default: OPENAI_API_KEY)")
+  .option("--custom-cmd <path>", "Executable path (for --provider custom)")
   .option(
     "--swarm-readonly",
     "Allow read-only tools (Read,Glob,Grep) for TRUSTED_SWARM peers only (COLLEAGUE is always zero-tools)",
@@ -272,7 +357,11 @@ program
   )
   .action(
     async (opts: {
+      provider?: string;
       model?: string;
+      baseUrl?: string;
+      apiKeyEnv?: string;
+      customCmd?: string;
       swarmReadonly?: boolean;
       catchup?: boolean;
     }) => {
@@ -281,15 +370,34 @@ program
       const store = new MessageStore(getDatabasePath(homeDir));
       const nostr = new NostrClient({ config, store, homeDir });
 
+      const providerConfig: Partial<AutopilotConfig> = {};
+      if (opts.provider) {
+        if (!isValidAutopilotProvider(opts.provider)) {
+          throw new Error(
+            `Invalid --provider "${opts.provider}". Must be one of: ${AUTOPILOT_PROVIDERS.join(", ")}`
+          );
+        }
+        providerConfig.provider = opts.provider;
+      }
+      if (opts.model) providerConfig.model = opts.model;
+      if (opts.baseUrl) providerConfig.baseUrl = opts.baseUrl;
+      if (opts.apiKeyEnv) providerConfig.apiKeyEnv = opts.apiKeyEnv;
+      if (opts.customCmd) providerConfig.customCommand = opts.customCmd;
+
+      const activeProvider = providerConfig.provider ?? config.autopilot.provider;
+      const activeModel = providerConfig.model ?? config.autopilot.model;
+
       const autopilot = new AutopilotEngine({
         nostr,
         store,
-        model: opts.model,
+        providerConfig:
+          Object.keys(providerConfig).length > 0 ? providerConfig : undefined,
         allowSwarmReadOnly: opts.swarmReadonly === true,
         onLog: (line) => console.log(line),
       });
 
       console.log(`AgentMesh Autopilot running for "${config.name}" (${config.npub})`);
+      console.log(`Provider: ${activeProvider}${activeModel ? ` (${activeModel})` : ""}`);
       console.log(`Relays:   ${config.relays.join(", ")}`);
       console.log(`Security: 0 MCP servers | 0 user settings | COLLEAGUE=0 tools + TASK quarantined | DLP=ON | maxHops enforced`);
       console.log("Waiting for incoming messages... (Press Ctrl+C to stop)\n");
