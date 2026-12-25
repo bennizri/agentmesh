@@ -99,16 +99,21 @@ export function scanForSecrets(payload: string): DlpScanResult {
 
 export type PreDecryptDecision =
   | { action: "allow"; contact?: Contact }
-  | { action: "drop"; code: "UNKNOWN_SENDER" | "CONTACT_BLOCKED"; reason: string };
+  | {
+      action: "drop";
+      code: "UNKNOWN_SENDER" | "CONTACT_BLOCKED" | "SENT_WHILE_BLOCKED";
+      reason: string;
+    };
 
 /**
  * Fast network-edge gate evaluated BEFORE NIP-44 decryption.
- * Enforces strict allowlist and per-contact kill switch.
+ * Enforces strict allowlist, per-contact kill switch, and blocked-window cutoff.
  */
 export function evaluateSenderAccess(
   senderNpub: string,
   contact: Contact | undefined,
-  security: SecurityConfig
+  security: SecurityConfig,
+  eventCreatedAtSec?: number
 ): PreDecryptDecision {
   if (!contact) {
     if (!security.allowUnknownSenders) {
@@ -126,6 +131,18 @@ export function evaluateSenderAccess(
       action: "drop",
       code: "CONTACT_BLOCKED",
       reason: `Dropped message from blocked contact "${contact.name}" (${senderNpub}).`,
+    };
+  }
+
+  if (
+    typeof contact.acceptAfter === "number" &&
+    typeof eventCreatedAtSec === "number" &&
+    (eventCreatedAtSec + 1) * 1000 <= contact.acceptAfter
+  ) {
+    return {
+      action: "drop",
+      code: "SENT_WHILE_BLOCKED",
+      reason: `Dropped message from "${contact.name}" sent while contact was disconnected.`,
     };
   }
 

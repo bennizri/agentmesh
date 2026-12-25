@@ -89,6 +89,8 @@ export interface Contact {
   tags: string[];
   blocked?: boolean;
   requireApproval?: boolean;
+  /** Unix ms cutoff: ignore any messages sent before this timestamp (set on unblock). */
+  acceptAfter?: number;
   addedAt: number;
 }
 
@@ -322,6 +324,7 @@ export function loadConfig(homeDir: string = getNodeHome()): NodeConfig {
           tags: Array.isArray(c.tags) ? c.tags : [],
           blocked: c.blocked === true,
           requireApproval: c.requireApproval === true,
+          acceptAfter: typeof c.acceptAfter === "number" ? c.acceptAfter : undefined,
           addedAt: typeof c.addedAt === "number" ? c.addedAt : Date.now(),
         }))
       : [],
@@ -492,7 +495,13 @@ export function updateContact(
     throw new Error(`Contact "${nameOrNpub}" not found.`);
   }
   if (typeof patch.blocked === "boolean") {
+    const wasBlocked = contact.blocked === true;
     contact.blocked = patch.blocked;
+    // When re-enabling a previously blocked contact, drop any messages that were
+    // published on Nostr relays while the contact was disconnected.
+    if (wasBlocked && patch.blocked === false) {
+      contact.acceptAfter = Date.now();
+    }
   }
   if (typeof patch.requireApproval === "boolean") {
     contact.requireApproval = patch.requireApproval;
