@@ -53,6 +53,7 @@ import {
   isAllowedUiApiKeyEnv,
   isSafeOpenAiBaseUrl,
 } from "./providers.js";
+import { approveAndRelay } from "./approvals.js";
 import { maskRelayUrl } from "./relay-validate.js";
 import { MessageStore, type StoredMessage } from "./storage.js";
 import { renderAppHtml } from "./ui-template.js";
@@ -816,10 +817,10 @@ export async function startUiServer(
         const id = decodeURIComponent(
           pathname.slice("/api/quarantine/".length, -"/approve".length)
         );
-        const existingMsg = store.getMessageById(id);
-        const prevTask = existingMsg ? store.getTask(existingMsg.threadId) : null;
-        const message = store.approveQuarantinedMessage(id);
-        nostr.relayApprovedSwarmMessage(message, prevTask);
+        const { message, relayed } = approveAndRelay(store, nostr, id);
+        relayed.catch(() => {
+          // The approval itself is saved; updating other participants is best effort
+        });
         broadcast("state_changed", { reason: "quarantine_approved" });
         sendJson(res, 200, { message });
         return;

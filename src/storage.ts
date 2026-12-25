@@ -1358,6 +1358,10 @@ export class MessageStore {
     return `${row.total}:${row.max_created}:${row.unread}:${row.quarantined}`;
   }
 
+  getQuarantinedMessage(idOrPrefix: string): StoredMessage {
+    return rowToStoredMessage(this.findQuarantinedByIdOrPrefix(idOrPrefix));
+  }
+
   private findQuarantinedByIdOrPrefix(idOrPrefix: string): MessageRow {
     const trimmed = idOrPrefix.trim();
     if (!trimmed) {

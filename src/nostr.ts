@@ -109,6 +109,11 @@ export interface BroadcastTaskResult {
   failedPeers: Array<{ name: string; npub: string; error: string }>;
 }
 
+export interface TaskRelayResult {
+  sent: number;
+  failed: number;
+}
+
 export interface ClaimTaskResult {
   claimed: boolean;
   reason?: string;
@@ -1436,11 +1441,13 @@ export class NostrClient {
 
       if (inserted) {
         handlers.onMessage?.(message, senderContact);
-        this.maybeRelaySwarmTaskUpdate(
+        this.relaySwarmTaskUpdate(
           validation.envelope,
           prevTask,
           senderContact?.name
-        );
+        ).catch((err: unknown) => {
+          handlers.onError?.(err instanceof Error ? err : new Error(String(err)), event.id);
+        });
       }
     } catch (err) {
       handlers.onError?.(
@@ -1454,14 +1461,12 @@ export class NostrClient {
    * Triggers Coordinator Relay after a human approves a quarantined CLAIMED/DONE
    * message from a COLLEAGUE peer.
    */
-  relayApprovedSwarmMessage(
+  async relayApprovedSwarmMessage(
     msg: StoredMessage,
     prevTask: SwarmTask | null
-  ): void {
-    if (msg.type !== "CLAIMED" && msg.type !== "DONE") return;
-    const config = this.refreshConfig();
-    const senderContact = findContactByNpub(msg.fromNpub, config);
-    this.maybeRelaySwarmTaskUpdate(
+  ): Promise<TaskRelayResult> {
+    const senderContact = findContactByNpub(msg.fromNpub, this.refreshConfig());
+    return this.relaySwarmTaskUpdate(
       {
         id: msg.id,
         threadId: msg.threadId,
@@ -1484,75 +1489,68 @@ export class NostrClient {
    * - If a second peer concurrently sends CLAIMED after another peer already won,
    *   authoritatively notify the losing peer of the existing winner to prevent split-brain.
    */
-  private maybeRelaySwarmTaskUpdate(
+  private async relaySwarmTaskUpdate(
     envelope: MessageEnvelope,
     prevTask: SwarmTask | null,
     senderName?: string
-  ): void {
-    if (envelope.type !== "CLAIMED" && envelope.type !== "DONE") return;
-    if (!prevTask || prevTask.creatorNpub !== this.keypair.npub) return;
+  ): Promise<TaskRelayResult> {
+    const nothing: TaskRelayResult = { sent: 0, failed: 0 };
+    if (envelope.type !== "CLAIMED" && envelope.type !== "DONE") return nothing;
+    if (!prevTask || prevTask.creatorNpub !== this.keypair.npub) return nothing;
 
     const config = this.refreshConfig();
-    if (!config.security.connectionEnabled) return;
-
+    if (!config.security.connectionEnabled) return nothing;
     const { hops, maxHops } = this.store.getNextHopsForThread(envelope.threadId);
-    if (hops > maxHops) return;
+    if (hops > maxHops) return nothing;
 
-    // Concurrent claim conflict: task was ALREADY claimed by someone else -> tell the loser who won!
-    if (
-      envelope.type === "CLAIMED" &&
+    const claimedByOther =
       prevTask.status === "CLAIMED" &&
       prevTask.claimedByNpub &&
-      prevTask.claimedByNpub !== envelope.from
-    ) {
-      const winnerContact = findContactByNpub(prevTask.claimedByNpub, config);
-      const winnerName = winnerContact?.name ?? prevTask.claimedByNpub;
-      const loserContact = findContactByNpub(envelope.from, config);
-      if (loserContact && !loserContact.blocked) {
-        void this.sendMessage({
-          to: envelope.from,
-          type: "CLAIMED",
-          payload: `[Claimed by ${winnerName} (${prevTask.claimedByNpub})] Task was already claimed earlier; please stand down.`,
+      prevTask.claimedByNpub !== envelope.from;
+    if (envelope.type === "CLAIMED" && claimedByOther) {
+      const winner = prevTask.claimedByNpub!;
+      const winnerName = findContactByNpub(winner, config)?.name ?? winner;
+      const payload = `[Claimed by ${winnerName} (${winner})] Task was already claimed earlier; please stand down.`;
+      return this.sendTaskUpdate([envelope.from], envelope, payload, hops);
+    }
+
+    const changesTask =
+      envelope.type === "CLAIMED" ? prevTask.status === "OPEN" : prevTask.status !== "DONE";
+    if (!changesTask) return nothing;
+
+    const verb = envelope.type === "CLAIMED" ? "Claimed" : "Completed";
+    const payload = envelope.payload.startsWith("[")
+      ? envelope.payload
+      : `[${verb} by ${senderName ?? envelope.from} (${envelope.from})] ${envelope.payload}`;
+    const others = prevTask.participants.filter((npub) => npub !== envelope.from);
+    return this.sendTaskUpdate(others, envelope, payload, hops);
+  }
+
+  /** Best effort: a peer that cannot be reached is counted, never thrown. */
+  private async sendTaskUpdate(
+    npubs: string[],
+    envelope: MessageEnvelope,
+    payload: string,
+    hops: number
+  ): Promise<TaskRelayResult> {
+    const config = this.refreshConfig();
+    const targets = Array.from(new Set(npubs)).filter((npub) => {
+      const contact = findContactByNpub(npub, config);
+      return npub !== this.keypair.npub && contact && !contact.blocked;
+    });
+    const outcomes = await Promise.allSettled(
+      targets.map((to) =>
+        this.sendMessage({
+          to,
+          type: envelope.type,
+          payload,
           threadId: envelope.threadId,
           hopsOverride: hops,
-        }).catch(() => {});
-      }
-      return;
-    }
-
-    const isClaimTransition =
-      envelope.type === "CLAIMED" && prevTask.status === "OPEN";
-    const isDoneTransition =
-      envelope.type === "DONE" && prevTask.status !== "DONE";
-    if (!isClaimTransition && !isDoneTransition) return;
-
-    const targets = Array.from(new Set(prevTask.participants)).filter((npub) => {
-      if (npub === this.keypair.npub || npub === envelope.from) return false;
-      const contact = findContactByNpub(npub, config);
-      return Boolean(contact && !contact.blocked);
-    });
-    if (targets.length === 0) return;
-
-    const actor = senderName ?? envelope.from;
-    const prefix =
-      envelope.type === "CLAIMED"
-        ? `[Claimed by ${actor} (${envelope.from})] `
-        : `[Completed by ${actor} (${envelope.from})] `;
-    const relayedPayload = envelope.payload.startsWith("[")
-      ? envelope.payload
-      : `${prefix}${envelope.payload}`;
-
-    for (const targetNpub of targets) {
-      void this.sendMessage({
-        to: targetNpub,
-        type: envelope.type,
-        payload: relayedPayload,
-        threadId: envelope.threadId,
-        hopsOverride: hops,
-      }).catch(() => {
-        // Best-effort relay; never interrupt inbound message handling
-      });
-    }
+        })
+      )
+    );
+    const sent = outcomes.filter((o) => o.status === "fulfilled").length;
+    return { sent, failed: outcomes.length - sent };
   }
 
   close(): void {

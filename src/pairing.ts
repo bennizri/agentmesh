@@ -9,7 +9,7 @@ import {
   type PendingInvite,
   type TrustLevel,
 } from "./identity.js";
-import { stripRelayCredentials } from "./relay-validate.js";
+import { maskRelayUrl, stripRelayCredentials } from "./relay-validate.js";
 
 export const INVITE_PREFIX = "agentmesh://pair/";
 export const DEFAULT_INVITE_TTL_MINUTES = 15;
@@ -35,6 +35,8 @@ export function isSafeInviteRelayUrl(raw: string): boolean {
   }
 }
 
+const MAX_INVITE_RELAYS = 10;
+
 const SafeRelayUrlSchema = z
   .string()
   .min(5)
@@ -53,7 +55,7 @@ export const InviteTokenPayloadSchema = z.object({
   npub: z.string().startsWith("npub1"),
   name: SafePeerNameSchema,
   tags: z.array(z.string().max(48)).max(20).default([]),
-  relays: z.array(SafeRelayUrlSchema).min(1).max(10),
+  relays: z.array(SafeRelayUrlSchema).min(1).max(MAX_INVITE_RELAYS),
   code: z.string().min(16).max(128),
   expiresAt: z.number().int().positive(),
 });
@@ -89,16 +91,43 @@ export interface CreateInviteOptions {
   homeDir?: string;
 }
 
-export function createInviteLink(options: CreateInviteOptions = {}): {
+/** Splits relays by whether the receiving side accepts them, since one bad URL makes it reject the whole link. */
+function selectInviteRelays(relays: string[]): { usable: string[]; skipped: string[] } {
+  const usable: string[] = [];
+  const skipped: string[] = [];
+  for (const relay of relays) {
+    const url = stripRelayCredentials(relay);
+    if (usable.length < MAX_INVITE_RELAYS && SafeRelayUrlSchema.safeParse(url).success) {
+      usable.push(url);
+    } else {
+      skipped.push(maskRelayUrl(relay));
+    }
+  }
+  return { usable, skipped };
+}
+
+export interface CreatedInvite {
   invite: PendingInvite;
   link: string;
-} {
+  /** Relays left out of the link. The new peer has to add them by hand. */
+  skippedRelays: string[];
+}
+
+export function createInviteLink(options: CreateInviteOptions = {}): CreatedInvite {
   const homeDir = options.homeDir ?? getNodeHome();
   const config = loadConfig(homeDir);
 
   const trust: TrustLevel = options.trust ?? "COLLEAGUE";
   if (!isValidTrustLevel(trust)) {
     throw new Error(`Invalid trust level "${String(trust)}".`);
+  }
+
+  const relays = selectInviteRelays(config.relays);
+  if (relays.usable.length === 0) {
+    throw new Error(
+      `No configured relay can be used in an invite link (${relays.skipped.join(", ") || "none configured"}). ` +
+        'Invites need a public wss:// relay for pairing, for example: agentmesh relays add "wss://nos.lol"'
+    );
   }
 
   const ttlMinutes = Math.max(1, Math.min(options.ttlMinutes ?? DEFAULT_INVITE_TTL_MINUTES, 1440));
@@ -128,7 +157,7 @@ export function createInviteLink(options: CreateInviteOptions = {}): {
     npub: config.npub,
     name: config.name,
     tags: config.tags,
-    relays: config.relays.map(stripRelayCredentials),
+    relays: relays.usable,
     code: invite.code,
     expiresAt: invite.expiresAt,
   };
@@ -137,6 +166,7 @@ export function createInviteLink(options: CreateInviteOptions = {}): {
   return {
     invite,
     link: `${INVITE_PREFIX}${encoded}`,
+    skippedRelays: relays.skipped,
   };
 }
 

@@ -28,26 +28,28 @@ fi
 APP_DIR="${AGENTMESH_INSTALL_DIR:-$HOME/.agentmesh-app}"
 REPO_URL="${AGENTMESH_REPO_URL:-https://github.com/bennizri/agentmesh.git}"
 
-NEEDS_BUILD=0
+# Written only after a successful build, so a failed build is tried again on the next run.
+BUILT_MARKER="$APP_DIR/dist/.built-commit"
+
 if [ ! -d "$APP_DIR/.git" ]; then
   echo "Installing AgentMesh into $APP_DIR..."
   git clone --depth 1 "$REPO_URL" "$APP_DIR"
-  NEEDS_BUILD=1
 else
   echo "Updating AgentMesh in $APP_DIR..."
-  OLD_HEAD=$(git -C "$APP_DIR" rev-parse HEAD 2>/dev/null || echo "")
-  git -C "$APP_DIR" pull --ff-only >/dev/null 2>&1 || true
-  NEW_HEAD=$(git -C "$APP_DIR" rev-parse HEAD 2>/dev/null || echo "")
-  if [ "$OLD_HEAD" != "$NEW_HEAD" ]; then
-    NEEDS_BUILD=1
+  if ! PULL_OUTPUT=$(git -C "$APP_DIR" pull --ff-only 2>&1); then
+    echo "Warning: could not update AgentMesh. Continuing with the installed version." >&2
+    echo "$PULL_OUTPUT" >&2
   fi
 fi
 
 cd "$APP_DIR"
-if [ "$NEEDS_BUILD" -eq 1 ] || [ ! -d node_modules ] || [ ! -f dist/cli.js ]; then
+HEAD_COMMIT=$(git rev-parse HEAD)
+BUILT_COMMIT=$(cat "$BUILT_MARKER" 2>/dev/null || echo "")
+if [ "$BUILT_COMMIT" != "$HEAD_COMMIT" ] || [ ! -d node_modules ] || [ ! -f dist/cli.js ]; then
   echo "Installing dependencies & building..."
   npm install --no-audit --no-fund
   npm run build
+  echo "$HEAD_COMMIT" > "$BUILT_MARKER"
 fi
 
 # Best-effort global CLI link so 'agentmesh' works in new terminals

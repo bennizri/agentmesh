@@ -9,17 +9,17 @@ import {
   sendJson,
   type RelayRuntime,
 } from "./relay-protocol.js";
+import { RelayRateLimits, type RelayLimitOptions } from "./relay-limits.js";
 import { RelayStore } from "./relay-store.js";
 import {
   normalizePubkey,
   safeParseRequestUrl,
   type RelayFilter,
 } from "./relay-validate.js";
-import { PeerRateLimiter } from "./security.js";
 
 export type { RelayFilter } from "./relay-validate.js";
 
-export interface AgentMeshRelayOptions {
+export interface AgentMeshRelayOptions extends RelayLimitOptions {
   host?: string;
   port?: number;
   dbPath?: string;
@@ -33,8 +33,6 @@ export interface AgentMeshRelayOptions {
   maxQueryLimit?: number;
   maxClients?: number;
   maxSubsPerClient?: number;
-  maxEventsPerMinute?: number;
-  maxReqsPerMinute?: number;
   maxStoredEvents?: number;
   onLog?: (line: string) => void;
 }
@@ -70,10 +68,7 @@ function buildRuntime(options: AgentMeshRelayOptions, store: RelayStore): RelayR
     authToken: options.authToken?.trim() || undefined,
     maxClients: Math.max(1, options.maxClients ?? 100),
     maxSubsPerClient: Math.max(1, options.maxSubsPerClient ?? 32),
-    maxEventsPerMinute: Math.max(1, options.maxEventsPerMinute ?? 120),
-    maxReqsPerMinute: Math.max(1, options.maxReqsPerMinute ?? 120),
-    rateLimiter: new PeerRateLimiter(60_000),
-    reqRateLimiter: new PeerRateLimiter(60_000),
+    limits: new RelayRateLimits(options),
     clientSubs: new Map(),
     startedAt: Date.now(),
   };
@@ -112,14 +107,18 @@ function attachUpgradeHandler(
 }
 
 function attachWsHandlers(wss: WebSocketServer, rt: RelayRuntime): void {
+  let connections = 0;
   wss.on("connection", (ws, req) => {
     const subs = new Map<string, RelayFilter[]>();
-    const clientKey = `ip:${req.socket.remoteAddress ?? "unknown"}`;
+    const client = {
+      ip: req.socket.remoteAddress ?? "unknown",
+      connectionId: String(++connections),
+    };
     rt.clientSubs.set(ws, subs);
 
     ws.on("message", (raw) => {
       try {
-        handleWsFrame(rt, ws, subs, raw, clientKey);
+        handleWsFrame(rt, ws, subs, raw, client);
       } catch {
         sendJson(ws, ["NOTICE", "error: internal frame handling failure"]);
       }

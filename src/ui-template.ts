@@ -2519,6 +2519,9 @@ document.getElementById("btnGenerateInvite").addEventListener("click", async () 
     document.getElementById("generatedQrFrame").innerHTML = lastQrSvg;
     document.getElementById("generatedInviteText").textContent = res.link;
     document.getElementById("generatedInviteWrap").style.display = "flex";
+    if (res.skippedRelays.length > 0) {
+      showToast("לא נכללו בקישור, צריך להוסיף ידנית בצד השני: " + res.skippedRelays.join(", "));
+    }
     await refreshState();
   } catch (err) {
     showToast("שגיאה: " + err.message);

@@ -9,11 +9,8 @@ import {
   safeParseRequestUrl,
   type RelayFilter,
 } from "./relay-validate.js";
-import {
-  isPayloadOversized,
-  MAX_CIPHERTEXT_BYTES,
-  type PeerRateLimiter,
-} from "./security.js";
+import type { RelayClient, RelayRateLimits } from "./relay-limits.js";
+import { isPayloadOversized, MAX_CIPHERTEXT_BYTES } from "./security.js";
 
 export interface RelayRuntime {
   store: RelayStore;
@@ -22,10 +19,7 @@ export interface RelayRuntime {
   authToken?: string;
   maxClients: number;
   maxSubsPerClient: number;
-  maxEventsPerMinute: number;
-  maxReqsPerMinute: number;
-  rateLimiter: PeerRateLimiter;
-  reqRateLimiter: PeerRateLimiter;
+  limits: RelayRateLimits;
   clientSubs: Map<WebSocket, Map<string, RelayFilter[]>>;
   startedAt: number;
 }
@@ -149,7 +143,7 @@ function sendNip11Json(rt: RelayRuntime, res: http.ServerResponse): void {
 function validateInboundEvent(
   rt: RelayRuntime,
   event: Event,
-  clientKey: string
+  client: RelayClient
 ): string | null {
   if (isPayloadOversized(event.content)) {
     return `invalid: content exceeds ${MAX_CIPHERTEXT_BYTES} byte limit`;
@@ -160,27 +154,27 @@ function validateInboundEvent(
   if (isFutureTimestamp(event.created_at)) {
     return "invalid: event created_at is too far in the future";
   }
-  const rate = rt.rateLimiter.checkAndRecord(clientKey, rt.maxEventsPerMinute);
-  if (!rate.allowed) {
-    return `rate-limited: exceeded ${rate.limit} events/min`;
-  }
-  if (!verifyEvent(event)) {
-    return "invalid: bad event signature";
-  }
+  const ipRejection = rt.limits.checkEventIp(client);
+  if (ipRejection) return ipRejection;
   if (
     rt.allowedPubkeys.size > 0 &&
     !rt.allowedPubkeys.has(event.pubkey.toLowerCase())
   ) {
     return "restricted: sender pubkey is not on this relay publish allowlist";
   }
-  return null;
+  if (!verifyEvent(event)) {
+    return "invalid: bad event signature";
+  }
+  // A stored event that is sent again is free, so replaying it cannot use up the sender's quota.
+  if (rt.store.hasEvent(event.id)) return null;
+  return rt.limits.checkEventSender(event.pubkey);
 }
 
 function handleEventVerb(
   rt: RelayRuntime,
   ws: WebSocket,
   rawEvent: unknown,
-  clientKey: string
+  client: RelayClient
 ): void {
   const event = rawEvent as Event | undefined;
   if (
@@ -195,7 +189,7 @@ function handleEventVerb(
     return;
   }
 
-  const rejection = validateInboundEvent(rt, event, clientKey);
+  const rejection = validateInboundEvent(rt, event, client);
   if (rejection) {
     sendJson(ws, ["OK", event.id, false, rejection]);
     return;
@@ -224,11 +218,11 @@ function handleReqVerb(
   ws: WebSocket,
   subs: Map<string, RelayFilter[]>,
   msg: unknown[],
-  clientKey: string
+  client: RelayClient
 ): void {
-  const rate = rt.reqRateLimiter.checkAndRecord(clientKey, rt.maxReqsPerMinute);
-  if (!rate.allowed) {
-    sendJson(ws, ["NOTICE", `rate-limited: exceeded ${rate.limit} REQ/min`]);
+  const rejection = rt.limits.checkReq(client);
+  if (rejection) {
+    sendJson(ws, ["NOTICE", rejection]);
     return;
   }
   const subId = typeof msg[1] === "string" ? msg[1] : "";
@@ -272,7 +266,7 @@ export function handleWsFrame(
   ws: WebSocket,
   subs: Map<string, RelayFilter[]>,
   raw: WebSocket.RawData,
-  clientKey: string
+  client: RelayClient
 ): void {
   let msg: unknown;
   try {
@@ -288,9 +282,9 @@ export function handleWsFrame(
 
   const verb = msg[0];
   if (verb === "EVENT") {
-    handleEventVerb(rt, ws, msg[1], clientKey);
+    handleEventVerb(rt, ws, msg[1], client);
   } else if (verb === "REQ") {
-    handleReqVerb(rt, ws, subs, msg, clientKey);
+    handleReqVerb(rt, ws, subs, msg, client);
   } else if (verb === "CLOSE") {
     if (typeof msg[1] === "string") subs.delete(msg[1]);
   } else {

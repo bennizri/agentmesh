@@ -27,6 +27,7 @@ import {
 } from "./identity.js";
 import { startMcpServer } from "./mcp-server.js";
 import { NostrClient } from "./nostr.js";
+import { approveAndRelay } from "./approvals.js";
 import { createInviteLink } from "./pairing.js";
 import {
   isValidMessageType,
@@ -737,14 +738,19 @@ program
 program
   .command("approve <id>")
   .description("Approve a quarantined message (full ID or unique prefix) so your AI can read it")
-  .action((id: string) => {
+  .action(async (id: string) => {
     const homeDir = getNodeHome();
     const store = new MessageStore(getDatabasePath(homeDir));
+    const nostr = new NostrClient({ store, homeDir });
     try {
-      const approved = store.approveQuarantinedMessage(id);
-      console.log(`Approved message ${approved.id} (${approved.type}, thread=${approved.threadId}).`);
+      const { message, relayed } = approveAndRelay(store, nostr, id);
+      console.log(`Approved message ${message.id} (${message.type}, thread=${message.threadId}).`);
       console.log("It is now visible as unread in your AI's read_messages inbox.");
+      const { sent, failed } = await relayed;
+      if (sent > 0) console.log(`Updated ${sent} other participant(s) of this Swarm task.`);
+      if (failed > 0) console.log(`Could not update ${failed} other participant(s) of this Swarm task.`);
     } finally {
+      nostr.close();
       store.close();
     }
   });
@@ -814,7 +820,7 @@ program
       if (!Number.isInteger(ttlMinutes) || ttlMinutes < 1) {
         throw new Error("--ttl must be a positive integer (minutes).");
       }
-      const { invite, link } = createInviteLink({
+      const { invite, link, skippedRelays } = createInviteLink({
         label: opts.label,
         trust: opts.trust,
         ttlMinutes,
@@ -825,6 +831,9 @@ program
       console.log(`  Trust:    ${invite.defaultTrust}`);
       console.log(`  Expires:  ${new Date(invite.expiresAt).toISOString()}`);
       console.log('  Peer runs: agentmesh join "<link>" (or pastes into agentmesh ui)');
+      for (const relay of skippedRelays) {
+        console.log(`  Not in the link: ${relay} (the peer has to run "agentmesh relays add" for it)`);
+      }
     }
   );
 
