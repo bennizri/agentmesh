@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
+import { isRecentEnoughToAnswer, MAX_QUESTION_AGE_MS } from "../src/autopilot.js";
 import { LaunchdManager, renderLaunchdPlist } from "../src/service/launchd.js";
 import { buildServiceSpec, resolveClaudePath, resolveNodePath, serviceName } from "../src/service/spec.js";
 import { renderSystemdUnit, SystemdManager } from "../src/service/systemd.js";
@@ -76,6 +77,7 @@ describe("agentmesh service", () => {
     const plist = renderLaunchdPlist(spec({ cliPath: "/a&b/<cli>.js" }));
     assert.ok(plist.includes("<string>/a&amp;b/&lt;cli&gt;.js</string>"));
     assert.match(plist, /<key>KeepAlive<\/key>\s*<true\/>/);
+    assert.match(plist, /<key>ThrottleInterval<\/key>\s*<integer>5<\/integer>/);
     assert.match(plist, /<key>RunAtLoad<\/key>\s*<true\/>/);
   });
 
@@ -149,6 +151,12 @@ describe("agentmesh service", () => {
   it("finds Claude on PATH and fails clearly when it is missing", () => {
     assert.equal(resolveClaudePath("claude", path.join(root, "bin")), path.join(root, "bin", "claude"));
     assert.throws(() => resolveClaudePath("claude", path.join(root, "empty")), /AGENTMESH_CLAUDE_BIN/);
+  });
+
+  it("answers questions up to 24 hours old", () => {
+    const now = 1_800_000_000_000;
+    assert.equal(isRecentEnoughToAnswer({ timestamp: now - MAX_QUESTION_AGE_MS }, now), true);
+    assert.equal(isRecentEnoughToAnswer({ timestamp: now - MAX_QUESTION_AGE_MS - 1 }, now), false);
   });
 
   it("gives each node home its own service name", () => {

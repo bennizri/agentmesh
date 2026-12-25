@@ -69,7 +69,7 @@ export function registerServiceCommands(program: Command): void {
     .description("Install or update the service, then start it. It restarts after a crash or reboot")
     .option("--model <model>", "Optional Claude model override")
     .option("--swarm-readonly", "Let TRUSTED_SWARM peers read files in the current folder", false)
-    .option("--no-catchup", "Skip questions that arrived while the service was down")
+    .option("--no-catchup", "Skip unanswered questions that are already in the inbox")
     .action(installService);
 
   service

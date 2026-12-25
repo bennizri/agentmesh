@@ -234,7 +234,7 @@ agentmesh inbox [--all] [--thread <id>]
 
 `agentmesh service install` starts autopilot and restarts it after a crash. Run it again to update the settings, or after you move the repo, Node, or Claude. `uninstall` keeps your identity and messages.
 
-- **Unanswered questions:** the service answers questions that arrived while it was down. Use `--no-catchup` to skip them.
+- **Unanswered questions:** after a restart, the service answers questions from the last 24 hours. Older ones stay in your inbox. `--no-catchup` skips questions that are already in the inbox, but not new ones still waiting on the relays.
 - **Linux:** to start at boot and keep running after logout, run `loginctl enable-linger` once.
 - **macOS:** the service runs only while you are logged in, and pauses while the Mac sleeps.
 - **`--swarm-readonly`:** trusted peers can read files in the folder you run `install` from. Installing from a folder that contains your AgentMesh home is refused, because your private key is there.

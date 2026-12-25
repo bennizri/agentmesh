@@ -46,6 +46,7 @@ export function renderLaunchdPlist(spec: ServiceSpec): string {
     plistEntry("WorkingDirectory", xmlString(spec.workingDirectory)),
     plistEntry("RunAtLoad", "<true/>"),
     plistEntry("KeepAlive", "<true/>"),
+    plistEntry("ThrottleInterval", "<integer>5</integer>"), // Same delay as RestartSec=5 on Linux.
     plistEntry("Umask", `<integer>${0o077}</integer>`),
     plistEntry("StandardOutPath", xmlString(spec.logPath)),
     plistEntry("StandardErrorPath", xmlString(spec.logPath)),
