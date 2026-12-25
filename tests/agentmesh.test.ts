@@ -1668,11 +1668,16 @@ describe("agentmesh MVP", () => {
       });
       assert.equal(rebindStatus, 403);
 
-      // Security headers present on /
+      // Security headers & Mission Control Kanban UI present on /
       const rootRes = await fetch(ui.url);
       assert.equal(rootRes.status, 200);
       assert.equal(rootRes.headers.get("x-frame-options"), "DENY");
       assert.ok(rootRes.headers.get("content-security-policy")?.includes("frame-ancestors 'none'"));
+      const rootHtml = await rootRes.text();
+      assert.ok(rootHtml.includes("swarmWorkspace"));
+      assert.ok(rootHtml.includes("kanbanOpenList"));
+      assert.ok(rootHtml.includes("appDialogModal"));
+      assert.equal(/\b(confirm|prompt)\(/.test(rootHtml), false);
 
       // Cross-origin API request rejected even with valid token
       const crossOrigin = await fetch(`${ui.url}/api/state`, {
