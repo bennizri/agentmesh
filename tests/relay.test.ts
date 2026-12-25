@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -13,7 +14,20 @@ import {
 } from "../src/identity.js";
 import { AGENT_MESSAGE_KIND, NostrClient } from "../src/nostr.js";
 import { startPrivateRelay } from "../src/relay.js";
+import { maskRelayUrl, stripRelayCredentials } from "../src/relay-validate.js";
 import { MessageStore } from "../src/storage.js";
+
+function sendRawHttp(port: number, rawRequest: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const sock = net.connect(port, "127.0.0.1", () => {
+      sock.write(rawRequest);
+    });
+    const chunks: Buffer[] = [];
+    sock.on("data", (c) => chunks.push(c));
+    sock.on("end", () => resolve(Buffer.concat(chunks).toString("utf-8")));
+    sock.on("error", reject);
+  });
+}
 
 describe("AgentMesh Private Relay", () => {
   let tmpRoot: string;
@@ -40,11 +54,10 @@ describe("AgentMesh Private Relay", () => {
 
     const storeA = new MessageStore(getDatabasePath(homeA));
     const storeB = new MessageStore(getDatabasePath(homeB));
-    let clientA = new NostrClient({ store: storeA, homeDir: homeA });
+    const clientA = new NostrClient({ store: storeA, homeDir: homeA });
     let clientB = new NostrClient({ store: storeB, homeDir: homeB });
 
     try {
-      // Health & NIP-11 checks
       const healthRes = await fetch(`${relay.httpUrl}/health`);
       assert.equal(healthRes.status, 200);
       const health = (await healthRes.json()) as { ok: boolean; storedEvents: number };
@@ -59,7 +72,6 @@ describe("AgentMesh Private Relay", () => {
       assert.match(nip11.name, /AgentMesh/);
       assert.ok(nip11.supported_nips.includes(44));
 
-      // Live delivery through our private relay
       clientB.subscribe({});
       await new Promise((r) => setTimeout(r, 100));
 
@@ -67,7 +79,6 @@ describe("AgentMesh Private Relay", () => {
       await new Promise((r) => setTimeout(r, 150));
       assert.equal(storeB.getTask(broadcast.threadId)?.status, "OPEN");
 
-      // Send a second message while B is offline, then restart the relay on the same port/dbPath
       clientB.close();
       await clientA.sendMessage({
         to: "mgr-b",
@@ -80,7 +91,6 @@ describe("AgentMesh Private Relay", () => {
       relay = await startPrivateRelay({ port: savedPort, dbPath });
       assert.ok(relay.getStats().storedEvents >= 2);
 
-      // B reconnects & syncs missed message from SQLite-backed private relay
       clientB = new NostrClient({ store: storeB, homeDir: homeB });
       const synced = await clientB.syncNow({ maxWaitMs: 1_500, sinceSeconds: 0 });
       assert.ok(synced.accepted >= 1);
@@ -95,7 +105,7 @@ describe("AgentMesh Private Relay", () => {
     }
   });
 
-  it("enforces private npub allowlist, kind restriction, 64KB size cap, and optional WS token", async () => {
+  it("never crashes on malformed HTTP (GET //, bad Host) or invalid REQ filters, and enforces allowlist/token/future/limits", async () => {
     const homeAllowed = path.join(tmpRoot, "allow-ok");
     const homeStranger = path.join(tmpRoot, "allow-stranger");
     const cfgAllowed = initIdentity({ name: "allowed", relays: ["ws://127.0.0.1:1"], homeDir: homeAllowed });
@@ -107,10 +117,26 @@ describe("AgentMesh Private Relay", () => {
       port: 0,
       allowedPubkeys: [cfgAllowed.npub],
       authToken: "top-secret-swarm",
+      maxSubsPerClient: 2,
+      maxEventsPerMinute: 10,
+      retentionDays: 1,
     });
 
     try {
-      // 1. Missing token -> 401 upgrade rejection
+      // 1. Malformed HTTP requests (even WITHOUT token) return 400 and never crash the relay
+      const badPathResp = await sendRawHttp(relay.port, "GET // HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+      assert.match(badPathResp, /400 Bad Request/);
+
+      const badHostResp = await sendRawHttp(relay.port, "GET /health HTTP/1.1\r\nHost: [invalid::host\r\nConnection: close\r\n\r\n");
+      assert.match(badHostResp, /200 OK/);
+
+      const badUpgradeResp = await sendRawHttp(
+        relay.port,
+        "GET // HTTP/1.1\r\nHost: bad:host:name\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+      );
+      assert.match(badUpgradeResp, /400 Bad Request/);
+
+      // 2. Missing token -> 401 upgrade rejection
       await assert.rejects(
         () =>
           new Promise<void>((resolve, reject) => {
@@ -124,21 +150,47 @@ describe("AgentMesh Private Relay", () => {
         /401/
       );
 
-      // 2. Valid token -> connects cleanly
+      // 3. Valid token -> connects cleanly
       const ws = new WebSocket(`${relay.url}?token=top-secret-swarm`);
       await new Promise<void>((resolve, reject) => {
         ws.once("open", () => resolve());
         ws.once("error", reject);
       });
 
-      const sendAndAwaitOk = (event: unknown): Promise<[string, string, boolean, string]> =>
+      const sendAndAwait = (frame: unknown): Promise<unknown[]> =>
         new Promise((resolve) => {
           ws.once("message", (raw) => resolve(JSON.parse(raw.toString("utf-8"))));
-          ws.send(JSON.stringify(["EVENT", event]));
+          ws.send(JSON.stringify(frame));
         });
 
       try {
-        // Stranger pubkey rejected by allowlist
+        // Invalid REQ filters return NOTICE and never crash
+        for (const badFilter of [
+          { authors: [123] },
+          { ids: [{}] },
+          { limit: 1.5 },
+          { kinds: ["nope"] },
+          "not-an-object",
+        ]) {
+          const resp = await sendAndAwait(["REQ", "bad-sub", badFilter]);
+          assert.equal(resp[0], "NOTICE");
+        }
+
+        // Far-future event (+10 years) rejected
+        const futureEvent = finalizeEvent(
+          {
+            kind: AGENT_MESSAGE_KIND,
+            created_at: Math.floor(Date.now() / 1000) + 10 * 365 * 86_400,
+            tags: [["p", keysAllowed.pubkeyHex]],
+            content: "from the year 2036",
+          },
+          keysAllowed.secretKey
+        );
+        const resFuture = await sendAndAwait(["EVENT", futureEvent]);
+        assert.equal(resFuture[2], false);
+        assert.match(String(resFuture[3]), /future/i);
+
+        // Stranger pubkey rejected by publish allowlist
         const strangerEvent = finalizeEvent(
           {
             kind: AGENT_MESSAGE_KIND,
@@ -148,11 +200,11 @@ describe("AgentMesh Private Relay", () => {
           },
           keysStranger.secretKey
         );
-        const resStranger = await sendAndAwaitOk(strangerEvent);
+        const resStranger = await sendAndAwait(["EVENT", strangerEvent]);
         assert.equal(resStranger[2], false);
-        assert.match(resStranger[3], /allowlist/i);
+        assert.match(String(resStranger[3]), /allowlist/i);
 
-        // Disallowed Nostr kind (kind 1 public note) rejected
+        // Disallowed kind rejected
         const wrongKindEvent = finalizeEvent(
           {
             kind: 1,
@@ -162,11 +214,11 @@ describe("AgentMesh Private Relay", () => {
           },
           keysAllowed.secretKey
         );
-        const resWrongKind = await sendAndAwaitOk(wrongKindEvent);
+        const resWrongKind = await sendAndAwait(["EVENT", wrongKindEvent]);
         assert.equal(resWrongKind[2], false);
-        assert.match(resWrongKind[3], /kind 1/i);
+        assert.match(String(resWrongKind[3]), /kind 1/i);
 
-        // Oversized (>64KB) event rejected
+        // Oversized (>64KB) rejected
         const oversizedEvent = finalizeEvent(
           {
             kind: AGENT_MESSAGE_KIND,
@@ -176,11 +228,11 @@ describe("AgentMesh Private Relay", () => {
           },
           keysAllowed.secretKey
         );
-        const resOversized = await sendAndAwaitOk(oversizedEvent);
+        const resOversized = await sendAndAwait(["EVENT", oversizedEvent]);
         assert.equal(resOversized[2], false);
-        assert.match(resOversized[3], /limit/i);
+        assert.match(String(resOversized[3]), /limit/i);
 
-        // Allowed pubkey + valid AgentMesh kind succeeds!
+        // Valid event succeeds and is pruned by stored_at when retention passes
         const okEvent = finalizeEvent(
           {
             kind: AGENT_MESSAGE_KIND,
@@ -190,11 +242,120 @@ describe("AgentMesh Private Relay", () => {
           },
           keysAllowed.secretKey
         );
-        const resOk = await sendAndAwaitOk(okEvent);
+        const resOk = await sendAndAwait(["EVENT", okEvent]);
         assert.equal(resOk[2], true);
+        assert.equal(relay.getStats().storedEvents, 1);
+
+        // Advance prune clock by 2 days (> 1d retention) -> pruned by stored_at
+        const pruned = relay.pruneNow(Date.now() + 2 * 86_400_000);
+        assert.equal(pruned, 1);
+        assert.equal(relay.getStats().storedEvents, 0);
+
+        // Subscription cap enforced (maxSubsPerClient=2)
+        assert.equal((await sendAndAwait(["REQ", "s1", { kinds: [AGENT_MESSAGE_KIND] }]))[0], "EOSE");
+        assert.equal((await sendAndAwait(["REQ", "s2", { kinds: [AGENT_MESSAGE_KIND] }]))[0], "EOSE");
+        const thirdSub = await sendAndAwait(["REQ", "s3", { kinds: [AGENT_MESSAGE_KIND] }]);
+        assert.equal(thirdSub[0], "NOTICE");
+        assert.match(String(thirdSub[1]), /max 2 subscriptions/i);
       } finally {
         ws.close();
       }
+
+      // Token masking & credential stripping helpers
+      assert.equal(
+        maskRelayUrl("wss://relay.example.com?token=mysecret&foo=1"),
+        "wss://relay.example.com/?token=***&foo=1"
+      );
+      assert.equal(
+        stripRelayCredentials("wss://relay.example.com?token=mysecret&foo=1"),
+        "wss://relay.example.com/?foo=1"
+      );
+      assert.equal(
+        maskRelayUrl("wss://nos.lol"),
+        "wss://nos.lol"
+      );
+    } finally {
+      await relay.close();
+    }
+  });
+
+  it("delivers waiting #p messages to an offline node even after 2,500 newer messages to other peers", async () => {
+    const dbPath = path.join(tmpRoot, "relay-scale.db");
+    const homeSender = path.join(tmpRoot, "scale-sender");
+    const homeOffline = path.join(tmpRoot, "scale-offline");
+    const homeOther = path.join(tmpRoot, "scale-other");
+
+    const cfgSender = initIdentity({ name: "sender", relays: ["ws://127.0.0.1:1"], homeDir: homeSender });
+    const cfgOffline = initIdentity({ name: "offline", relays: ["ws://127.0.0.1:1"], homeDir: homeOffline });
+    const cfgOther = initIdentity({ name: "other", relays: ["ws://127.0.0.1:1"], homeDir: homeOther });
+
+    const keysSender = getKeypair(cfgSender);
+    const keysOffline = getKeypair(cfgOffline);
+    const keysOther = getKeypair(cfgOther);
+
+    // Seed DB directly via RelayStore with 1 message for offline + 2,500 newer messages for other
+    const { RelayStore } = await import("../src/relay-store.js");
+    const seedStore = new RelayStore({
+      dbPath,
+      retentionDays: 30,
+      maxStoredEvents: 10_000,
+      maxQueryLimit: 500,
+    });
+    const baseSec = Math.floor(Date.now() / 1000) - 3_000;
+    const waitingEvent = finalizeEvent(
+      {
+        kind: AGENT_MESSAGE_KIND,
+        created_at: baseSec,
+        tags: [["p", keysOffline.pubkeyHex]],
+        content: "waiting-for-offline-node",
+      },
+      keysSender.secretKey
+    );
+    seedStore.saveEvent(waitingEvent);
+
+    for (let i = 1; i <= 2_500; i++) {
+      const filler = finalizeEvent(
+        {
+          kind: AGENT_MESSAGE_KIND,
+          created_at: baseSec + i,
+          tags: [["p", keysOther.pubkeyHex]],
+          content: `other-msg-${i}`,
+        },
+        keysSender.secretKey
+      );
+      seedStore.saveEvent(filler);
+    }
+    seedStore.close();
+
+    const relay = await startPrivateRelay({ port: 0, dbPath });
+    try {
+      const ws = new WebSocket(relay.url);
+      await new Promise<void>((resolve, reject) => {
+        ws.once("open", () => resolve());
+        ws.once("error", reject);
+      });
+
+      const receivedIds: string[] = [];
+      await new Promise<void>((resolve) => {
+        ws.on("message", (raw) => {
+          const msg = JSON.parse(raw.toString("utf-8")) as unknown[];
+          if (msg[0] === "EVENT") {
+            receivedIds.push((msg[2] as { id: string }).id);
+          } else if (msg[0] === "EOSE") {
+            resolve();
+          }
+        });
+        ws.send(
+          JSON.stringify([
+            "REQ",
+            "offline-catchup",
+            { kinds: [AGENT_MESSAGE_KIND], "#p": [keysOffline.pubkeyHex] },
+          ])
+        );
+      });
+      ws.close();
+
+      assert.deepEqual(receivedIds, [waitingEvent.id]);
     } finally {
       await relay.close();
     }

@@ -9,6 +9,7 @@ import {
   type PendingInvite,
   type TrustLevel,
 } from "./identity.js";
+import { stripRelayCredentials } from "./relay-validate.js";
 
 export const INVITE_PREFIX = "agentmesh://pair/";
 export const DEFAULT_INVITE_TTL_MINUTES = 15;
@@ -93,7 +94,7 @@ export function createInviteLink(options: CreateInviteOptions = {}): {
     npub: config.npub,
     name: config.name,
     tags: config.tags,
-    relays: config.relays,
+    relays: config.relays.map(stripRelayCredentials),
     code: invite.code,
     expiresAt: invite.expiresAt,
   };

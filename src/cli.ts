@@ -35,6 +35,7 @@ import {
 import { registerServiceCommands } from "./service/commands.js";
 import { describeProviderAccess, supportsReadOnlyTools } from "./providers.js";
 import { startPrivateRelay } from "./relay.js";
+import { maskRelayUrl } from "./relay-validate.js";
 import { MessageStore } from "./storage.js";
 import { startUiServer } from "./ui-server.js";
 
@@ -74,7 +75,7 @@ program
       console.log(`  Name:    ${config.name}`);
       console.log(`  npub:    ${config.npub}`);
       console.log(`  Tags:    ${config.tags.length > 0 ? config.tags.join(", ") : "(none)"}`);
-      console.log(`  Relays:  ${config.relays.join(", ")}`);
+      console.log(`  Relays:  ${config.relays.map(maskRelayUrl).join(", ")}`);
       console.log(`  Config:  ${getConfigPath(homeDir)}`);
       console.log("  Note:    Private key (nsec) is saved with 0600 permissions inside config.json.");
     }
@@ -209,7 +210,7 @@ program
 
     console.log(`Listening as "${config.name}" (${config.npub})`);
     console.log(`Home:   ${homeDir}`);
-    console.log(`Relays: ${config.relays.join(", ")}`);
+    console.log(`Relays: ${config.relays.map(maskRelayUrl).join(", ")}`);
     console.log("Waiting for encrypted NIP-44 messages... (Press Ctrl+C to stop)\n");
 
     nostr.subscribe({
@@ -513,7 +514,7 @@ program
 
       console.log(`AgentMesh Autopilot running for "${config.name}" (${config.npub})`);
       console.log(`Provider: ${activeProvider}${activeModel ? ` (${activeModel})` : ""}`);
-      console.log(`Relays:   ${config.relays.join(", ")}`);
+      console.log(`Relays:   ${config.relays.map(maskRelayUrl).join(", ")}`);
       console.log(`Security: ${describeProviderAccess(activeProvider)} | TASK quarantined | DLP=ON | maxHops enforced`);
       if (opts.swarmReadonly && !supportsReadOnlyTools(activeProvider)) {
         console.log(`Note:     --swarm-readonly has no effect with ${activeProvider}. No peer gets file access.`);
@@ -599,7 +600,7 @@ program
       console.log(`  Home:           ${homeDir}`);
       console.log(`  Connection:     ${config.security.connectionEnabled ? "ONLINE" : "OFFLINE"}`);
       console.log(`  Autopilot:      ${config.security.autopilotEnabled ? "ENABLED" : "DISABLED"} (quota: ${config.security.maxAutopilotRepliesPerDayPerPeer}/day/peer)`);
-      console.log(`  Relays:         ${config.relays.join(", ")}`);
+      console.log(`  Relays:         ${config.relays.map(maskRelayUrl).join(", ")}`);
       console.log(`  Contacts:       ${config.contacts.length} (${config.contacts.filter((c) => c.blocked).length} blocked)`);
       console.log(`  Messages:       ${health.totalMessages} total | ${health.unreadInbound} unread | ${health.quarantinedCount} quarantined`);
       console.log(`  Last inbound:   ${health.lastInboundAt ? new Date(health.lastInboundAt).toISOString() : "(none)"}`);
@@ -631,7 +632,7 @@ program
     console.log(`Name:     ${config.name}`);
     console.log(`npub:     ${config.npub}`);
     console.log(`Tags:     ${config.tags.length > 0 ? config.tags.join(", ") : "(none)"}`);
-    console.log(`Relays:   ${config.relays.join(", ")}`);
+    console.log(`Relays:   ${config.relays.map(maskRelayUrl).join(", ")}`);
     console.log(`Home:     ${homeDir}`);
     console.log(`Contacts: ${config.contacts.length}`);
     for (const contact of config.contacts) {
@@ -922,9 +923,11 @@ program
   .option("--host <host>", "Bind host (use 127.0.0.1 behind Caddy/Nginx/Cloudflare Tunnel, or 0.0.0.0 on Tailscale/LAN)", "127.0.0.1")
   .option("--port <number>", "WebSocket/HTTP port", "7777")
   .option("--db <path>", "SQLite database path for event persistence (default: <AGENTMESH_HOME>/relay.db)")
-  .option("--allow <npubs>", "Comma-separated allowlist of npubs/hex pubkeys allowed to publish")
-  .option("--token <secret>", "Optional shared token required on WebSocket connect (?token=... or Authorization: Bearer ...)")
-  .option("--retention-days <days>", "How many days to retain encrypted events for offline catch-up", "30")
+  .option("--allow <npubs>", "Comma-separated publish allowlist of npubs/hex pubkeys (combine with --token for read privacy)")
+  .option("--token <secret>", "Shared secret required on WebSocket connect (?token=... or Authorization: Bearer ...) — recommended for read privacy")
+  .option("--retention-days <days>", "How many days to retain encrypted events (pruned by server stored_at)", "30")
+  .option("--max-clients <number>", "Max concurrent WebSocket clients", "100")
+  .option("--max-events <number>", "Max stored events in SQLite before evicting oldest", "50000")
   .option("--all-kinds", "Allow all Nostr event kinds (default restricts to AgentMesh kinds 4414 & 4415)", false)
   .action(
     async (opts: {
@@ -934,6 +937,8 @@ program
       allow?: string;
       token?: string;
       retentionDays: string;
+      maxClients: string;
+      maxEvents: string;
       allKinds?: boolean;
     }) => {
       const port = Number.parseInt(opts.port, 10);
@@ -944,6 +949,8 @@ program
       if (!Number.isInteger(retentionDays) || retentionDays < 1) {
         throw new Error("--retention-days must be a positive integer.");
       }
+      const maxClients = Number.parseInt(opts.maxClients, 10);
+      const maxStoredEvents = Number.parseInt(opts.maxEvents, 10);
 
       const dbPath = opts.db?.trim() || path.join(getNodeHome(), "relay.db");
       const allowedPubkeys = parseCommaSeparated(opts.allow);
@@ -956,14 +963,19 @@ program
         allowedPubkeys,
         authToken: token,
         retentionDays,
+        maxClients: Number.isInteger(maxClients) ? maxClients : 100,
+        maxStoredEvents: Number.isInteger(maxStoredEvents) ? maxStoredEvents : 50_000,
         allKinds: Boolean(opts.allKinds),
       });
 
       console.log(`AgentMesh Private Relay running on ${relay.url}`);
       console.log(`  Health:    ${relay.httpUrl}/health`);
-      console.log(`  Database:  ${relay.dbPath} (retention: ${retentionDays}d)`);
-      console.log(`  Allowlist: ${allowedPubkeys.length > 0 ? `${allowedPubkeys.length} pubkey(s)` : "open (signature-verified AgentMesh kinds only)"}`);
-      console.log(`  Token:     ${token ? "required (?token=... or Bearer)" : "none"}`);
+      console.log(`  Database:  ${relay.dbPath} (retention: ${retentionDays}d by stored_at)`);
+      console.log(`  Publish:   ${allowedPubkeys.length > 0 ? `restricted to ${allowedPubkeys.length} pubkey(s)` : "any signed AgentMesh event"}`);
+      console.log(`  Read auth: ${token ? "token required (?token=... or Bearer)" : "OPEN (add --token for read privacy)"}`);
+      if (opts.host !== "127.0.0.1" && opts.host !== "::1" && !token) {
+        console.warn("  WARNING: Listening on non-loopback host without --token. Anyone reachable can read encrypted events & metadata.");
+      }
       console.log("Press Ctrl+C to stop.");
 
       const shutdown = () => {
@@ -990,7 +1002,7 @@ relaysCmd
     }
     console.log(`Configured relays (${config.relays.length}):`);
     for (const r of config.relays) {
-      console.log(`  - ${r}`);
+      console.log(`  - ${maskRelayUrl(r)}`);
     }
   });
 
@@ -1008,7 +1020,7 @@ relaysCmd
       ? [trimmed]
       : Array.from(new Set([trimmed, ...config.relays]));
     saveConfig(config);
-    console.log(`Updated relays (${config.relays.length}): ${config.relays.join(", ")}`);
+    console.log(`Updated relays (${config.relays.length}): ${config.relays.map(maskRelayUrl).join(", ")}`);
   });
 
 relaysCmd
@@ -1026,7 +1038,7 @@ relaysCmd
     }
     config.relays = next;
     saveConfig(config);
-    console.log(`Removed ${trimmed}. Active relays: ${config.relays.join(", ")}`);
+    console.log(`Removed ${maskRelayUrl(trimmed)}. Active relays: ${config.relays.map(maskRelayUrl).join(", ")}`);
   });
 
 registerServiceCommands(program);
