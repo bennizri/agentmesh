@@ -94,6 +94,13 @@ export interface SendMessageResult {
   failedRelays: Array<{ relay: string; error: string }>;
 }
 
+export interface PreparedOutboundMessage {
+  event: Event;
+  envelope: MessageEnvelope;
+  toNpub: string;
+  recipientContact?: Contact;
+}
+
 export interface SubscribeHandlers {
   onMessage?: (message: StoredMessage, senderContact?: Contact) => void;
   onQuarantined?: (
@@ -199,7 +206,12 @@ export class NostrClient {
     return this.keypair;
   }
 
-  async sendMessage(params: SendMessageParams): Promise<SendMessageResult> {
+  /**
+   * Validates policy, runs Outbound DLP, builds the structured envelope,
+   * encrypts with NIP-44, and signs the Nostr event WITHOUT publishing yet.
+   * Used by crash-safe outbox workers to persist the exact signed event first.
+   */
+  prepareSignedMessage(params: SendMessageParams): PreparedOutboundMessage {
     const config = this.refreshConfig();
     if (!config.security.connectionEnabled) {
       throw new Error(
@@ -268,13 +280,38 @@ export class NostrClient {
       this.keypair.secretKey
     );
 
-    const timeoutMs = params.publishTimeoutMs ?? 10_000;
-    const rawPromises = this.pool.publish(config.relays, event);
+    return {
+      event,
+      envelope,
+      toNpub: recipient.npub,
+      recipientContact: recipient.contact,
+    };
+  }
+
+  /**
+   * Publishes an already-signed outbound event to configured relays and saves
+   * it idempotently to SQLite. Safe to retry on the exact same `event.id`.
+   */
+  async publishPreparedMessage(
+    prepared: PreparedOutboundMessage,
+    publishTimeoutMs: number = 10_000
+  ): Promise<SendMessageResult> {
+    const config = this.refreshConfig();
+    if (!config.security.connectionEnabled) {
+      throw new Error(
+        "AgentMesh node is currently OFFLINE (disconnected). Turn connection back ON to publish."
+      );
+    }
+    if (config.relays.length === 0) {
+      throw new Error("No Nostr relays configured in config.json.");
+    }
+
+    const rawPromises = this.pool.publish(config.relays, prepared.event);
 
     const settled = await Promise.allSettled(
       rawPromises.map((p, idx) => {
         const relayUrl = config.relays[idx] ?? `relay-${idx}`;
-        return withTimeout(p, timeoutMs, relayUrl).then(() => relayUrl);
+        return withTimeout(p, publishTimeoutMs, relayUrl).then(() => relayUrl);
       })
     );
 
@@ -304,22 +341,30 @@ export class NostrClient {
     }
 
     this.store.saveMessage({
-      envelope,
-      nostrEventId: event.id,
+      envelope: prepared.envelope,
+      nostrEventId: prepared.event.id,
       direction: "outbound",
-      toNpub: recipient.npub,
+      toNpub: prepared.toNpub,
       status: "accepted",
       read: true,
     });
 
+    const recipientContact =
+      prepared.recipientContact ?? findContactByNpub(prepared.toNpub, config);
+
     return {
-      envelope,
-      eventId: event.id,
-      toNpub: recipient.npub,
-      recipientContact: recipient.contact,
+      envelope: prepared.envelope,
+      eventId: prepared.event.id,
+      toNpub: prepared.toNpub,
+      recipientContact,
       publishedRelays,
       failedRelays,
     };
+  }
+
+  async sendMessage(params: SendMessageParams): Promise<SendMessageResult> {
+    const prepared = this.prepareSignedMessage(params);
+    return this.publishPreparedMessage(prepared, params.publishTimeoutMs ?? 10_000);
   }
 
   async joinWithInviteLink(

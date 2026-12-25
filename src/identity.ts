@@ -24,6 +24,8 @@ export interface SecurityConfig {
   enableOutboundDlp: boolean;
   /** Sliding-window max messages per minute per peer (default: 20). */
   maxMessagesPerMinutePerPeer: number;
+  /** Max automatic AI replies per peer per 24h to cap API cost (default: 30). */
+  maxAutopilotRepliesPerDayPerPeer: number;
   /** Quarantine TASK/CLAIMED/DONE messages from COLLEAGUE peers (default: true). */
   quarantineColleagueTasks: boolean;
 }
@@ -34,6 +36,7 @@ export const DEFAULT_SECURITY_CONFIG: Readonly<SecurityConfig> = {
   allowUnknownSenders: false,
   enableOutboundDlp: true,
   maxMessagesPerMinutePerPeer: 20,
+  maxAutopilotRepliesPerDayPerPeer: 30,
   quarantineColleagueTasks: true,
 };
 
@@ -236,6 +239,11 @@ export function loadConfig(homeDir: string = getNodeHome()): NodeConfig {
       rawSecurity.maxMessagesPerMinutePerPeer >= 0
         ? rawSecurity.maxMessagesPerMinutePerPeer
         : DEFAULT_SECURITY_CONFIG.maxMessagesPerMinutePerPeer,
+    maxAutopilotRepliesPerDayPerPeer:
+      typeof rawSecurity.maxAutopilotRepliesPerDayPerPeer === "number" &&
+      rawSecurity.maxAutopilotRepliesPerDayPerPeer >= 0
+        ? rawSecurity.maxAutopilotRepliesPerDayPerPeer
+        : DEFAULT_SECURITY_CONFIG.maxAutopilotRepliesPerDayPerPeer,
     quarantineColleagueTasks:
       typeof rawSecurity.quarantineColleagueTasks === "boolean"
         ? rawSecurity.quarantineColleagueTasks

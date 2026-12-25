@@ -60,6 +60,50 @@ export interface PeerSummary {
   totalCount: number;
 }
 
+export type AutopilotJobState = "claimed" | "answered" | "sent" | "failed";
+
+export interface AutopilotJob {
+  messageId: string;
+  peerNpub: string;
+  threadId: string;
+  state: AutopilotJobState;
+  attempts: number;
+  leaseUntil: number;
+  replyType: MessageType | null;
+  replyPayload: string | null;
+  signedEventJson: string | null;
+  replyEnvelopeJson: string | null;
+  lastError: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ClaimedAutopilotWork {
+  job: AutopilotJob;
+  message: StoredMessage;
+}
+
+export interface HealthSummary {
+  totalMessages: number;
+  unreadInbound: number;
+  quarantinedCount: number;
+  lastInboundAt: number | null;
+  lastOutboundAt: number | null;
+  autopilot: {
+    claimed: number;
+    answered: number;
+    sent: number;
+    failed: number;
+    recentFailures: Array<{
+      messageId: string;
+      peerNpub: string;
+      attempts: number;
+      lastError: string | null;
+      updatedAt: number;
+    }>;
+  };
+}
+
 export interface ReadMessagesOptions {
   unreadOnly?: boolean;
   threadId?: string;
@@ -94,6 +138,40 @@ interface ThreadRow {
   last_message_at: number;
 }
 
+interface AutopilotJobRow {
+  message_id: string;
+  peer_npub: string;
+  thread_id: string;
+  state: AutopilotJobState;
+  attempts: number;
+  lease_until: number;
+  reply_type: MessageType | null;
+  reply_payload: string | null;
+  signed_event_json: string | null;
+  reply_envelope_json: string | null;
+  last_error: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+function rowToAutopilotJob(row: AutopilotJobRow): AutopilotJob {
+  return {
+    messageId: row.message_id,
+    peerNpub: row.peer_npub,
+    threadId: row.thread_id,
+    state: row.state,
+    attempts: row.attempts,
+    leaseUntil: row.lease_until,
+    replyType: row.reply_type,
+    replyPayload: row.reply_payload,
+    signedEventJson: row.signed_event_json,
+    replyEnvelopeJson: row.reply_envelope_json,
+    lastError: row.last_error,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
 function rowToStoredMessage(row: MessageRow): StoredMessage {
   return {
     id: row.id,
@@ -120,6 +198,7 @@ export class MessageStore {
     fs.mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
     this.db = new Database(dbPath);
     this.db.pragma("journal_mode = WAL");
+    this.db.pragma("busy_timeout = 5000");
     this.db.pragma("foreign_keys = ON");
     this.migrate();
   }
@@ -160,6 +239,28 @@ export class MessageStore {
 
       CREATE INDEX IF NOT EXISTS idx_messages_event
         ON messages (nostr_event_id);
+
+      CREATE TABLE IF NOT EXISTS autopilot_jobs (
+        message_id TEXT PRIMARY KEY,
+        peer_npub TEXT NOT NULL,
+        thread_id TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('claimed', 'answered', 'sent', 'failed')),
+        attempts INTEGER NOT NULL DEFAULT 1,
+        lease_until INTEGER NOT NULL,
+        reply_type TEXT,
+        reply_payload TEXT,
+        signed_event_json TEXT,
+        reply_envelope_json TEXT,
+        last_error TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_autopilot_jobs_state_lease
+        ON autopilot_jobs (state, lease_until);
+
+      CREATE INDEX IF NOT EXISTS idx_autopilot_jobs_peer_created
+        ON autopilot_jobs (peer_npub, created_at);
     `);
 
     // Safe migration for existing databases created before autopilot_handled existed
@@ -393,36 +494,155 @@ export class MessageStore {
   }
 
   /**
-   * Atomically claims a single message for autopilot so two processes sharing
-   * the same SQLite DB can never reply to the same message twice.
+   * Atomically claims a single message for autopilot with a crash-safe lease.
+   * Returns null if already claimed/handled by another worker.
    */
-  claimMessageForAutopilot(id: string): boolean {
-    const res = this.db
-      .prepare(
-        `UPDATE messages
-         SET autopilot_handled = 1
-         WHERE id = ?
-           AND direction = 'inbound'
-           AND status = 'accepted'
-           AND autopilot_handled = 0`
-      )
-      .run(id);
-    return res.changes > 0;
+  claimSingleAutopilotJob(
+    messageId: string,
+    options?: { leaseMs?: number; now?: number }
+  ): ClaimedAutopilotWork | null {
+    const now = options?.now ?? Date.now();
+    const leaseMs = options?.leaseMs ?? 120_000;
+
+    const tx = this.db.transaction((): ClaimedAutopilotWork | null => {
+      const msgRow = this.db
+        .prepare(
+          `SELECT * FROM messages
+           WHERE id = ?
+             AND direction = 'inbound'
+             AND status = 'accepted'
+             AND autopilot_handled = 0`
+        )
+        .get(messageId) as MessageRow | undefined;
+
+      if (!msgRow) return null;
+
+      const existing = this.db
+        .prepare("SELECT 1 FROM autopilot_jobs WHERE message_id = ? LIMIT 1")
+        .get(messageId);
+      if (existing) return null;
+
+      this.db
+        .prepare("UPDATE messages SET autopilot_handled = 1 WHERE id = ?")
+        .run(messageId);
+
+      this.db
+        .prepare(
+          `INSERT INTO autopilot_jobs (
+            message_id, peer_npub, thread_id, state, attempts,
+            lease_until, created_at, updated_at
+          ) VALUES (?, ?, ?, 'claimed', 1, ?, ?, ?)`
+        )
+        .run(
+          msgRow.id,
+          msgRow.from_npub,
+          msgRow.thread_id,
+          now + leaseMs,
+          now,
+          now
+        );
+
+      const jobRow = this.db
+        .prepare("SELECT * FROM autopilot_jobs WHERE message_id = ?")
+        .get(messageId) as AutopilotJobRow;
+
+      return {
+        job: rowToAutopilotJob(jobRow),
+        message: rowToStoredMessage(msgRow),
+      };
+    });
+
+    return tx();
   }
 
   /**
-   * Atomically claims unhandled inbound QUESTION/TASK messages from SQLite,
-   * even if they were inserted by a sibling process (e.g. `agentmesh mcp`).
+   * Atomically:
+   * 1) Reclaims expired in-flight leases (`claimed` or `answered` past `lease_until`)
+   *    or marks them `failed` when `attempts >= maxAttempts`.
+   * 2) Claims newly arrived unhandled inbound QUESTION/TASK messages (including
+   *    messages inserted by sibling processes like `agentmesh mcp`).
    */
-  claimPendingAutopilotMessages(options?: {
+  claimPendingAutopilotJobs(options?: {
     sinceTimestamp?: number;
+    leaseMs?: number;
+    maxAttempts?: number;
     limit?: number;
-  }): StoredMessage[] {
+    now?: number;
+  }): ClaimedAutopilotWork[] {
     const sinceTimestamp = options?.sinceTimestamp ?? 0;
+    const leaseMs = options?.leaseMs ?? 120_000;
+    const maxAttempts = options?.maxAttempts ?? 3;
     const limit = options?.limit ?? 10;
+    const now = options?.now ?? Date.now();
 
-    const tx = this.db.transaction((): StoredMessage[] => {
-      const rows = this.db
+    const tx = this.db.transaction((): ClaimedAutopilotWork[] => {
+      // Fail jobs that exhausted retries after their lease expired
+      this.db
+        .prepare(
+          `UPDATE autopilot_jobs
+           SET state = 'failed',
+               last_error = COALESCE(last_error, 'Exceeded max retry attempts after lease expiration'),
+               updated_at = ?
+           WHERE state IN ('claimed', 'answered')
+             AND lease_until <= ?
+             AND attempts >= ?`
+        )
+        .run(now, now, maxAttempts);
+
+      const results: ClaimedAutopilotWork[] = [];
+
+      // 1) Reclaim expired retryable jobs (preserving `answered` outbox state!)
+      const expiredRows = this.db
+        .prepare(
+          `SELECT * FROM autopilot_jobs
+           WHERE state IN ('claimed', 'answered')
+             AND lease_until <= ?
+             AND attempts < ?
+           ORDER BY updated_at ASC
+           LIMIT ?`
+        )
+        .all(now, maxAttempts, limit) as AutopilotJobRow[];
+
+      for (const jobRow of expiredRows) {
+        const msgRow = this.db
+          .prepare("SELECT * FROM messages WHERE id = ? LIMIT 1")
+          .get(jobRow.message_id) as MessageRow | undefined;
+
+        if (!msgRow) {
+          this.db
+            .prepare(
+              `UPDATE autopilot_jobs
+               SET state = 'failed', last_error = 'Source message missing', updated_at = ?
+               WHERE message_id = ?`
+            )
+            .run(now, jobRow.message_id);
+          continue;
+        }
+
+        const nextAttempts = jobRow.attempts + 1;
+        this.db
+          .prepare(
+            `UPDATE autopilot_jobs
+             SET attempts = ?, lease_until = ?, updated_at = ?
+             WHERE message_id = ?`
+          )
+          .run(nextAttempts, now + leaseMs, now, jobRow.message_id);
+
+        const updatedJob = this.db
+          .prepare("SELECT * FROM autopilot_jobs WHERE message_id = ?")
+          .get(jobRow.message_id) as AutopilotJobRow;
+
+        results.push({
+          job: rowToAutopilotJob(updatedJob),
+          message: rowToStoredMessage(msgRow),
+        });
+      }
+
+      const remaining = Math.max(0, limit - results.length);
+      if (remaining === 0) return results;
+
+      // 2) Claim brand-new unanswered inbound QUESTION/TASK messages
+      const newRows = this.db
         .prepare(
           `SELECT * FROM messages
            WHERE direction = 'inbound'
@@ -437,24 +657,249 @@ export class MessageStore {
                  AND out_m.direction = 'outbound'
                  AND out_m.timestamp >= messages.timestamp
              )
+             AND NOT EXISTS (
+               SELECT 1 FROM autopilot_jobs j
+               WHERE j.message_id = messages.id
+             )
            ORDER BY timestamp ASC
            LIMIT ?`
         )
-        .all(sinceTimestamp, limit) as MessageRow[];
+        .all(sinceTimestamp, remaining) as MessageRow[];
 
-      if (rows.length > 0) {
-        const placeholders = rows.map(() => "?").join(", ");
+      for (const msgRow of newRows) {
+        this.db
+          .prepare("UPDATE messages SET autopilot_handled = 1 WHERE id = ?")
+          .run(msgRow.id);
         this.db
           .prepare(
-            `UPDATE messages SET autopilot_handled = 1 WHERE id IN (${placeholders})`
+            `INSERT INTO autopilot_jobs (
+              message_id, peer_npub, thread_id, state, attempts,
+              lease_until, created_at, updated_at
+            ) VALUES (?, ?, ?, 'claimed', 1, ?, ?, ?)`
           )
-          .run(...rows.map((r) => r.id));
+          .run(
+            msgRow.id,
+            msgRow.from_npub,
+            msgRow.thread_id,
+            now + leaseMs,
+            now,
+            now
+          );
+
+        const jobRow = this.db
+          .prepare("SELECT * FROM autopilot_jobs WHERE message_id = ?")
+          .get(msgRow.id) as AutopilotJobRow;
+
+        results.push({
+          job: rowToAutopilotJob(jobRow),
+          message: rowToStoredMessage(msgRow),
+        });
       }
 
-      return rows.map(rowToStoredMessage);
+      return results;
     });
 
     return tx();
+  }
+
+  /**
+   * Persist the signed reply event in the outbox BEFORE publishing to relays.
+   * If a crash happens after this point, retries republish the exact same event
+   * without calling the LLM again.
+   */
+  saveAutopilotOutbox(input: {
+    messageId: string;
+    replyType: MessageType;
+    replyPayload: string;
+    signedEventJson: string;
+    replyEnvelopeJson: string;
+    leaseMs?: number;
+    now?: number;
+  }): void {
+    const now = input.now ?? Date.now();
+    const leaseMs = input.leaseMs ?? 120_000;
+    this.db
+      .prepare(
+        `UPDATE autopilot_jobs
+         SET state = 'answered',
+             reply_type = ?,
+             reply_payload = ?,
+             signed_event_json = ?,
+             reply_envelope_json = ?,
+             lease_until = ?,
+             updated_at = ?
+         WHERE message_id = ?`
+      )
+      .run(
+        input.replyType,
+        input.replyPayload,
+        input.signedEventJson,
+        input.replyEnvelopeJson,
+        now + leaseMs,
+        now,
+        input.messageId
+      );
+  }
+
+  markAutopilotJobSent(messageId: string, now: number = Date.now()): void {
+    const tx = this.db.transaction(() => {
+      this.db
+        .prepare(
+          `UPDATE autopilot_jobs
+           SET state = 'sent', last_error = NULL, updated_at = ?
+           WHERE message_id = ?`
+        )
+        .run(now, messageId);
+      this.db
+        .prepare("UPDATE messages SET read = 1, autopilot_handled = 1 WHERE id = ?")
+        .run(messageId);
+    });
+    tx();
+  }
+
+  recordAutopilotJobError(
+    messageId: string,
+    errorMessage: string,
+    options?: { maxAttempts?: number; retryDelayMs?: number; permanent?: boolean; now?: number }
+  ): AutopilotJob | null {
+    const now = options?.now ?? Date.now();
+    const maxAttempts = options?.maxAttempts ?? 3;
+    const retryDelayMs = options?.retryDelayMs ?? 10_000;
+
+    const tx = this.db.transaction((): AutopilotJob | null => {
+      const row = this.db
+        .prepare("SELECT * FROM autopilot_jobs WHERE message_id = ?")
+        .get(messageId) as AutopilotJobRow | undefined;
+      if (!row) return null;
+
+      const shouldFail = options?.permanent === true || row.attempts >= maxAttempts;
+      if (shouldFail) {
+        this.db
+          .prepare(
+            `UPDATE autopilot_jobs
+             SET state = 'failed', last_error = ?, updated_at = ?
+             WHERE message_id = ?`
+          )
+          .run(errorMessage, now, messageId);
+      } else {
+        this.db
+          .prepare(
+            `UPDATE autopilot_jobs
+             SET lease_until = ?, last_error = ?, updated_at = ?
+             WHERE message_id = ?`
+          )
+          .run(now + retryDelayMs, errorMessage, now, messageId);
+      }
+
+      const updated = this.db
+        .prepare("SELECT * FROM autopilot_jobs WHERE message_id = ?")
+        .get(messageId) as AutopilotJobRow;
+      return rowToAutopilotJob(updated);
+    });
+
+    return tx();
+  }
+
+  getAutopilotJob(messageId: string): AutopilotJob | null {
+    const row = this.db
+      .prepare("SELECT * FROM autopilot_jobs WHERE message_id = ?")
+      .get(messageId) as AutopilotJobRow | undefined;
+    return row ? rowToAutopilotJob(row) : null;
+  }
+
+  countAutopilotRepliesInWindow(
+    peerNpub: string,
+    windowMs: number = 86_400_000,
+    now: number = Date.now()
+  ): number {
+    const cutoff = now - windowMs;
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) as cnt FROM autopilot_jobs
+         WHERE peer_npub = ?
+           AND state IN ('answered', 'sent')
+           AND created_at >= ?`
+      )
+      .get(peerNpub, cutoff) as { cnt: number };
+    return row.cnt;
+  }
+
+  getHealthSummary(): HealthSummary {
+    const msgStats = this.db
+      .prepare(
+        `SELECT
+           COUNT(*) as total,
+           COALESCE(SUM(CASE WHEN direction = 'inbound' AND status = 'accepted' AND read = 0 THEN 1 ELSE 0 END), 0) as unread_in,
+           COALESCE(SUM(CASE WHEN direction = 'inbound' AND status = 'quarantined' THEN 1 ELSE 0 END), 0) as quarantined,
+           MAX(CASE WHEN direction = 'inbound' THEN timestamp END) as last_in,
+           MAX(CASE WHEN direction = 'outbound' THEN timestamp END) as last_out
+         FROM messages`
+      )
+      .get() as {
+        total: number;
+        unread_in: number;
+        quarantined: number;
+        last_in: number | null;
+        last_out: number | null;
+      };
+
+    const jobCounts = this.db
+      .prepare(
+        `SELECT state, COUNT(*) as cnt FROM autopilot_jobs GROUP BY state`
+      )
+      .all() as Array<{ state: AutopilotJobState; cnt: number }>;
+
+    const counts = { claimed: 0, answered: 0, sent: 0, failed: 0 };
+    for (const c of jobCounts) {
+      counts[c.state] = c.cnt;
+    }
+
+    const recentFailures = this.db
+      .prepare(
+        `SELECT message_id, peer_npub, attempts, last_error, updated_at
+         FROM autopilot_jobs
+         WHERE state = 'failed'
+         ORDER BY updated_at DESC
+         LIMIT 5`
+      )
+      .all() as Array<{
+        message_id: string;
+        peer_npub: string;
+        attempts: number;
+        last_error: string | null;
+        updated_at: number;
+      }>;
+
+    return {
+      totalMessages: msgStats.total,
+      unreadInbound: msgStats.unread_in,
+      quarantinedCount: msgStats.quarantined,
+      lastInboundAt: msgStats.last_in,
+      lastOutboundAt: msgStats.last_out,
+      autopilot: {
+        ...counts,
+        recentFailures: recentFailures.map((f) => ({
+          messageId: f.message_id,
+          peerNpub: f.peer_npub,
+          attempts: f.attempts,
+          lastError: f.last_error,
+          updatedAt: f.updated_at,
+        })),
+      },
+    };
+  }
+
+  /** @deprecated Prefer claimPendingAutopilotJobs for crash-safe lease/outbox recovery. */
+  claimMessageForAutopilot(id: string): boolean {
+    return this.claimSingleAutopilotJob(id) !== null;
+  }
+
+  /** @deprecated Prefer claimPendingAutopilotJobs for crash-safe lease/outbox recovery. */
+  claimPendingAutopilotMessages(options?: {
+    sinceTimestamp?: number;
+    limit?: number;
+  }): StoredMessage[] {
+    return this.claimPendingAutopilotJobs(options).map((w) => w.message);
   }
 
   getThreadMessages(threadId: string, limit: number = 12): StoredMessage[] {

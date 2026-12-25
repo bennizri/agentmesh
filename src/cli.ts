@@ -355,6 +355,44 @@ program
   });
 
 program
+  .command("status")
+  .description("Display node health, inbox counts, autopilot queue, and recent failures")
+  .action(() => {
+    const homeDir = getNodeHome();
+    const config = loadConfig(homeDir);
+    const store = new MessageStore(getDatabasePath(homeDir));
+
+    try {
+      const health = store.getHealthSummary();
+      console.log(`AgentMesh Status — ${config.name}`);
+      console.log(`  npub:           ${config.npub}`);
+      console.log(`  Home:           ${homeDir}`);
+      console.log(`  Connection:     ${config.security.connectionEnabled ? "ONLINE" : "OFFLINE"}`);
+      console.log(`  Autopilot:      ${config.security.autopilotEnabled ? "ENABLED" : "DISABLED"} (quota: ${config.security.maxAutopilotRepliesPerDayPerPeer}/day/peer)`);
+      console.log(`  Relays:         ${config.relays.join(", ")}`);
+      console.log(`  Contacts:       ${config.contacts.length} (${config.contacts.filter((c) => c.blocked).length} blocked)`);
+      console.log(`  Messages:       ${health.totalMessages} total | ${health.unreadInbound} unread | ${health.quarantinedCount} quarantined`);
+      console.log(`  Last inbound:   ${health.lastInboundAt ? new Date(health.lastInboundAt).toISOString() : "(none)"}`);
+      console.log(`  Last outbound:  ${health.lastOutboundAt ? new Date(health.lastOutboundAt).toISOString() : "(none)"}`);
+      console.log(
+        `  Autopilot jobs: claimed=${health.autopilot.claimed}, answered(outbox)=${health.autopilot.answered}, sent=${health.autopilot.sent}, failed=${health.autopilot.failed}`
+      );
+      if (health.autopilot.recentFailures.length > 0) {
+        console.log("\n  Recent autopilot failures:");
+        for (const f of health.autopilot.recentFailures) {
+          const contact = findContactByNpub(f.peerNpub, config);
+          const who = contact ? contact.name : f.peerNpub.slice(0, 16);
+          console.log(
+            `    - [${f.messageId.slice(0, 8)}] from ${who} (attempts=${f.attempts}): ${f.lastError ?? "unknown error"}`
+          );
+        }
+      }
+    } finally {
+      store.close();
+    }
+  });
+
+program
   .command("whoami")
   .description("Display this node's identity and saved contacts")
   .action(() => {

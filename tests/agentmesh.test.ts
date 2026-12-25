@@ -8,6 +8,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { WebSocketServer } from "ws";
 import { finalizeEvent, type Event } from "nostr-tools/pure";
 import * as nip44 from "nostr-tools/nip44";
+import { AutopilotEngine } from "../src/autopilot.js";
 import {
   addContact,
   getDatabasePath,
@@ -15,6 +16,7 @@ import {
   initIdentity,
   loadConfig,
   resolveRecipient,
+  saveConfig,
   setContactBlocked,
 } from "../src/identity.js";
 import { AGENT_MESSAGE_KIND, NostrClient } from "../src/nostr.js";
@@ -584,6 +586,127 @@ describe("agentmesh MVP", () => {
     } finally {
       await uiA.close();
       await uiB.close();
+    }
+  });
+
+  it("recovers from crash after claim AND crash after outbox signing with exactly-once delivery and enforces daily quota", async () => {
+    const homeSender = path.join(tmpRoot, "crash-sender");
+    const homeWorker = path.join(tmpRoot, "crash-worker");
+
+    const cfgSender = initIdentity({ name: "sender", relays: [relay.url], homeDir: homeSender });
+    const cfgWorker = initIdentity({ name: "worker", relays: [relay.url], homeDir: homeWorker });
+    cfgWorker.security.maxAutopilotRepliesPerDayPerPeer = 1;
+    saveConfig(cfgWorker, homeWorker);
+
+    addContact({ name: "worker", npub: cfgWorker.npub, trust: "COLLEAGUE", homeDir: homeSender });
+    addContact({ name: "sender", npub: cfgSender.npub, trust: "COLLEAGUE", homeDir: homeWorker });
+
+    const senderStore = new MessageStore(getDatabasePath(homeSender));
+    const workerStore = new MessageStore(getDatabasePath(homeWorker));
+    const senderClient = new NostrClient({ store: senderStore, homeDir: homeSender });
+    const workerClient = new NostrClient({ store: workerStore, homeDir: homeWorker });
+
+    try {
+      const receivedReplies: Array<{ id: string; payload: string }> = [];
+      senderClient.subscribe({
+        onMessage: (msg) => {
+          receivedReplies.push({ id: msg.id, payload: msg.payload });
+        },
+      });
+      await new Promise((r) => setTimeout(r, 100));
+
+      // Seed an inbound QUESTION on worker
+      const q1 = createEnvelope({ from: cfgSender.npub, type: "QUESTION", payload: "Crash-safety test #1" });
+      workerStore.saveMessage({
+        envelope: q1,
+        nostrEventId: "crash-q1-evt",
+        direction: "inbound",
+        toNpub: cfgWorker.npub,
+        status: "accepted",
+        read: false,
+      });
+
+      // SIMULATE CRASH #1: Worker claims the job with a 40ms lease, then dies (kill -9) before answering
+      const firstClaim = workerStore.claimPendingAutopilotJobs({ leaseMs: 40, maxAttempts: 3 });
+      assert.equal(firstClaim.length, 1);
+      assert.equal(firstClaim[0]?.job.state, "claimed");
+      assert.equal(firstClaim[0]?.job.attempts, 1);
+
+      await new Promise((r) => setTimeout(r, 60));
+
+      // Worker restarts: reclaims expired lease, calls LLM ONCE, signs & saves outbox, then SIMULATES CRASH #2 before marking sent!
+      const secondClaim = workerStore.claimPendingAutopilotJobs({ leaseMs: 40, maxAttempts: 3 });
+      assert.equal(secondClaim.length, 1);
+      assert.equal(secondClaim[0]?.job.attempts, 2);
+
+      let llmCalls = 0;
+      const prepared = workerClient.prepareSignedMessage({
+        to: cfgSender.npub,
+        type: "ANSWER",
+        payload: "Exactly-once crash-safe answer!",
+        threadId: q1.threadId,
+      });
+      llmCalls += 1;
+
+      workerStore.saveAutopilotOutbox({
+        messageId: q1.id,
+        replyType: "ANSWER",
+        replyPayload: "Exactly-once crash-safe answer!",
+        signedEventJson: JSON.stringify(prepared.event),
+        replyEnvelopeJson: JSON.stringify(prepared.envelope),
+        leaseMs: 40,
+      });
+      // Publish succeeded on relay, THEN worker crashed before markAutopilotJobSent!
+      await workerClient.publishPreparedMessage(prepared);
+      await new Promise((r) => setTimeout(r, 120));
+
+      // Worker restarts AGAIN after lease expires: MUST replay outbox WITHOUT calling LLM again!
+      const autopilot = new AutopilotEngine({
+        nostr: workerClient,
+        store: workerStore,
+        leaseMs: 5_000,
+        maxAttempts: 3,
+        responder: async () => {
+          llmCalls += 1;
+          return "SHOULD NEVER BE CALLED AGAIN";
+        },
+      });
+
+      const replayedCount = autopilot.pollOnce(0);
+      assert.equal(replayedCount, 1);
+      await autopilot.drain();
+      await new Promise((r) => setTimeout(r, 150));
+
+      // LLM was called ONLY ONCE and sender received EXACTLY ONE deduplicated reply!
+      assert.equal(llmCalls, 1);
+      assert.equal(receivedReplies.length, 1);
+      assert.equal(receivedReplies[0]?.payload, "Exactly-once crash-safe answer!");
+      assert.equal(workerStore.getAutopilotJob(q1.id)?.state, "sent");
+
+      // Daily quota (limit=1): a second QUESTION from the same peer must be blocked without invoking LLM!
+      const q2 = createEnvelope({ from: cfgSender.npub, type: "QUESTION", payload: "Should hit daily quota" });
+      workerStore.saveMessage({
+        envelope: q2,
+        nostrEventId: "crash-q2-evt",
+        direction: "inbound",
+        toNpub: cfgWorker.npub,
+        status: "accepted",
+        read: false,
+      });
+      autopilot.pollOnce(0);
+      await autopilot.drain();
+      assert.equal(llmCalls, 1);
+      assert.equal(workerStore.getAutopilotJob(q2.id)?.state, "failed");
+      assert.match(workerStore.getAutopilotJob(q2.id)?.lastError ?? "", /Daily autopilot quota reached/);
+
+      const health = workerStore.getHealthSummary();
+      assert.equal(health.autopilot.sent, 1);
+      assert.equal(health.autopilot.failed, 1);
+    } finally {
+      senderClient.close();
+      workerClient.close();
+      senderStore.close();
+      workerStore.close();
     }
   });
 
