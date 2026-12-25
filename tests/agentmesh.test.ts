@@ -352,7 +352,7 @@ describe("agentmesh MVP", () => {
     }
   });
 
-  it("exposes all 4 MCP tools over stdio and exchanges messages via MCP", async () => {
+  it("exposes all 9 MCP tools over stdio and exchanges messages via MCP", async () => {
     const homeA = path.join(tmpRoot, "mcp-a");
     const homeB = path.join(tmpRoot, "mcp-b");
 
@@ -407,8 +407,12 @@ describe("agentmesh MVP", () => {
       const toolsList = await mcpA.listTools();
       const toolNames = toolsList.tools.map((t) => t.name).sort();
       assert.deepEqual(toolNames, [
+        "broadcast_task",
+        "claim_task",
+        "complete_task",
         "get_my_identity",
         "list_contacts",
+        "list_tasks",
         "read_messages",
         "send_message",
         "wait_for_message",
@@ -1223,6 +1227,161 @@ describe("agentmesh MVP", () => {
     } finally {
       await uiHost.close();
       await uiGuest.close();
+    }
+  });
+
+  it("drops oversized (>64KB) ciphertext events before NIP-44 decryption to prevent DoS", () => {
+    const homeTarget = path.join(tmpRoot, "dos-target");
+    const homePeer = path.join(tmpRoot, "dos-peer");
+
+    const cfgTarget = initIdentity({ name: "target", relays: [relay.url], homeDir: homeTarget });
+    const cfgPeer = initIdentity({ name: "peer", relays: [relay.url], homeDir: homePeer });
+    addContact({ name: "peer", npub: cfgPeer.npub, trust: "TRUSTED_SWARM", homeDir: homeTarget });
+
+    const storeTarget = new MessageStore(getDatabasePath(homeTarget));
+    const clientTarget = new NostrClient({ store: storeTarget, homeDir: homeTarget });
+
+    try {
+      const keysTarget = getKeypair(cfgTarget);
+      const keysPeer = getKeypair(cfgPeer);
+      const giantEvent = finalizeEvent(
+        {
+          kind: AGENT_MESSAGE_KIND,
+          created_at: Math.floor(Date.now() / 1000),
+          tags: [["p", keysTarget.pubkeyHex]],
+          content: "A".repeat(70_000),
+        },
+        keysPeer.secretKey
+      );
+
+      let droppedCode = "";
+      let decryptedOrSaved = false;
+      clientTarget.handleIncomingEvent(giantEvent, {
+        onDropped: (_sender, code) => {
+          droppedCode = code;
+        },
+        onMessage: () => {
+          decryptedOrSaved = true;
+        },
+        onError: () => {
+          // Must drop BEFORE attempting nip44.decrypt (so no decrypt error fires)
+          decryptedOrSaved = true;
+        },
+      });
+
+      assert.equal(droppedCode, "PAYLOAD_TOO_LARGE");
+      assert.equal(decryptedOrSaved, false);
+      assert.equal(storeTarget.readMessages({ unreadOnly: false }).length, 0);
+    } finally {
+      clientTarget.close();
+      storeTarget.close();
+    }
+  });
+
+  it("coordinates multi-agent Swarm tasks (tag-filtered broadcast -> atomic claim -> duplicate rejection -> done)", async () => {
+    const homeCoord = path.join(tmpRoot, "swarm-coord");
+    const homeW1 = path.join(tmpRoot, "swarm-w1");
+    const homeW2 = path.join(tmpRoot, "swarm-w2");
+    const homeW3 = path.join(tmpRoot, "swarm-w3");
+
+    const cfgCoord = initIdentity({ name: "coordinator", tags: ["lead"], relays: [relay.url], homeDir: homeCoord });
+    const cfgW1 = initIdentity({ name: "worker-1", tags: ["backend"], relays: [relay.url], homeDir: homeW1 });
+    const cfgW2 = initIdentity({ name: "worker-2", tags: ["backend"], relays: [relay.url], homeDir: homeW2 });
+    const cfgW3 = initIdentity({ name: "worker-3", tags: ["frontend"], relays: [relay.url], homeDir: homeW3 });
+
+    // Coordinator knows all 3 workers as TRUSTED_SWARM with their tags
+    addContact({ name: "worker-1", npub: cfgW1.npub, trust: "TRUSTED_SWARM", tags: ["backend"], homeDir: homeCoord });
+    addContact({ name: "worker-2", npub: cfgW2.npub, trust: "TRUSTED_SWARM", tags: ["backend"], homeDir: homeCoord });
+    addContact({ name: "worker-3", npub: cfgW3.npub, trust: "TRUSTED_SWARM", tags: ["frontend"], homeDir: homeCoord });
+
+    // Workers know coordinator and each other as TRUSTED_SWARM
+    addContact({ name: "coordinator", npub: cfgCoord.npub, trust: "TRUSTED_SWARM", tags: ["lead"], homeDir: homeW1 });
+    addContact({ name: "worker-2", npub: cfgW2.npub, trust: "TRUSTED_SWARM", tags: ["backend"], homeDir: homeW1 });
+
+    addContact({ name: "coordinator", npub: cfgCoord.npub, trust: "TRUSTED_SWARM", tags: ["lead"], homeDir: homeW2 });
+    addContact({ name: "worker-1", npub: cfgW1.npub, trust: "TRUSTED_SWARM", tags: ["backend"], homeDir: homeW2 });
+
+    addContact({ name: "coordinator", npub: cfgCoord.npub, trust: "TRUSTED_SWARM", tags: ["lead"], homeDir: homeW3 });
+
+    const storeCoord = new MessageStore(getDatabasePath(homeCoord));
+    const storeW1 = new MessageStore(getDatabasePath(homeW1));
+    const storeW2 = new MessageStore(getDatabasePath(homeW2));
+    const storeW3 = new MessageStore(getDatabasePath(homeW3));
+
+    const clientCoord = new NostrClient({ store: storeCoord, homeDir: homeCoord });
+    const clientW1 = new NostrClient({ store: storeW1, homeDir: homeW1 });
+    const clientW2 = new NostrClient({ store: storeW2, homeDir: homeW2 });
+    const clientW3 = new NostrClient({ store: storeW3, homeDir: homeW3 });
+
+    try {
+      clientCoord.subscribe({});
+      clientW1.subscribe({});
+      clientW2.subscribe({});
+      clientW3.subscribe({});
+      await new Promise((r) => setTimeout(r, 120));
+
+      // 1. Coordinator broadcasts a "backend" task -> only worker-1 & worker-2 receive it
+      const broadcast = await clientCoord.broadcastTask({
+        payload: "Fix JWT refresh race condition",
+        tag: "backend",
+      });
+
+      assert.equal(broadcast.sentTo.length, 2);
+      assert.deepEqual(
+        broadcast.sentTo.map((p) => p.name).sort(),
+        ["worker-1", "worker-2"]
+      );
+      assert.equal(broadcast.task.status, "OPEN");
+      assert.equal(broadcast.task.targetTag, "backend");
+
+      await new Promise((r) => setTimeout(r, 200));
+
+      // worker-1 & worker-2 both see OPEN task; worker-3 (frontend) saw nothing
+      assert.equal(storeW1.getTask(broadcast.threadId)?.status, "OPEN");
+      assert.equal(storeW2.getTask(broadcast.threadId)?.status, "OPEN");
+      assert.equal(storeW3.listTasks().length, 0);
+
+      // 2. worker-1 atomically claims the task
+      const claim1 = await clientW1.claimTask(broadcast.threadId, "On it — debugging JWT refresh");
+      assert.equal(claim1.claimed, true);
+      assert.equal(claim1.task?.status, "CLAIMED");
+      assert.equal(claim1.task?.claimedByNpub, cfgW1.npub);
+
+      await new Promise((r) => setTimeout(r, 200));
+
+      // Coordinator and worker-2 both see it CLAIMED by worker-1
+      assert.equal(storeCoord.getTask(broadcast.threadId)?.status, "CLAIMED");
+      assert.equal(storeCoord.getTask(broadcast.threadId)?.claimedByNpub, cfgW1.npub);
+      assert.equal(storeW2.getTask(broadcast.threadId)?.status, "CLAIMED");
+      assert.equal(storeW2.getTask(broadcast.threadId)?.claimedByNpub, cfgW1.npub);
+
+      // 3. worker-2 tries to claim the same task -> cleanly rejected!
+      const claim2 = await clientW2.claimTask(broadcast.threadId);
+      assert.equal(claim2.claimed, false);
+      assert.match(claim2.reason ?? "", /already claimed/i);
+
+      // 4. worker-1 finishes and reports DONE
+      const finished = await clientW1.completeTask(
+        broadcast.threadId,
+        "Fixed JWT race condition with mutex; all tests passing."
+      );
+      assert.equal(finished.task?.status, "DONE");
+
+      await new Promise((r) => setTimeout(r, 200));
+
+      const coordTask = storeCoord.getTask(broadcast.threadId);
+      assert.equal(coordTask?.status, "DONE");
+      assert.equal(coordTask?.result, "Fixed JWT race condition with mutex; all tests passing.");
+      assert.equal(storeW2.getTask(broadcast.threadId)?.status, "DONE");
+    } finally {
+      clientCoord.close();
+      clientW1.close();
+      clientW2.close();
+      clientW3.close();
+      storeCoord.close();
+      storeW1.close();
+      storeW2.close();
+      storeW3.close();
     }
   });
 });

@@ -1234,6 +1234,11 @@ export function renderAppHtml(apiToken: string): string {
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM18 18h3v3h-3z"/></svg>
         קישור הזמנה + QR
       </button>
+      <button id="btnSwarmBoard" title="לוח משימות Swarm — שידור משימה לכמה סוכנים ומעקב OPEN/CLAIMED/DONE">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+        Swarm
+        <span id="swarmCountPill" class="pill pill-unread" style="display:none;padding:1px 6px;font-size:10px;"></span>
+      </button>
       <button id="btnJoinInvite">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" y1="8" x2="19" y2="14"/><line x1="22" y1="11" x2="16" y2="11"/></svg>
         התחבר
@@ -1457,6 +1462,34 @@ export function renderAppHtml(apiToken: string): string {
       <button id="btnCloseJoin">ביטול</button>
       <button class="btn-primary" id="btnConfirmJoin">התחבר עכשיו</button>
     </div>
+  </div>
+</div>
+
+<!-- SWARM TASK BOARD MODAL -->
+<div class="modal-backdrop" id="swarmModal">
+  <div class="modal" style="max-width:580px;">
+    <div class="modal-head">
+      <h3>⚡ לוח משימות Swarm (כמה סוכנים יחד)</h3>
+      <button class="btn-ghost btn-icon" id="btnCloseSwarm">✕</button>
+    </div>
+
+    <div style="background:var(--surface-2);border:1px solid var(--border);border-radius:14px;padding:13px;display:flex;flex-direction:column;gap:9px;">
+      <div class="field">
+        <label>שדר משימה חדשה ל-Swarm (הסוכן הראשון שתופס שולח CLAIMED)</label>
+        <input id="swarmTaskInput" type="text" placeholder="למשל: תריצו בדיקות API ותעדכנו את הדוחות..." />
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <input id="swarmTagInput" type="text" placeholder="סינון לפי תג (אופציונלי, למשל backend)" style="flex:1;min-width:160px;background:var(--surface);border:1px solid var(--border);border-radius:9px;padding:7px 10px;color:var(--text);font-size:12.5px;" />
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-secondary);cursor:pointer;">
+          <input id="swarmIncludeColleagues" type="checkbox" />
+          כלול גם עמיתים (COLLEAGUE)
+        </label>
+        <button type="button" class="btn-primary" id="btnBroadcastTask">⚡ שדר ל-Swarm</button>
+      </div>
+    </div>
+
+    <div class="health-section-title">משימות פעילות והיסטוריה:</div>
+    <div id="swarmTasksList" style="display:flex;flex-direction:column;gap:8px;max-height:300px;overflow-y:auto;"></div>
   </div>
 </div>
 
@@ -1713,6 +1746,78 @@ function renderTopbar() {
   } else {
     failedBadge.style.display = "none";
   }
+
+  const activeTasksCount = (state.tasks || []).filter((t) => t.status !== "DONE").length;
+  const swarmPill = document.getElementById("swarmCountPill");
+  if (activeTasksCount > 0) {
+    swarmPill.style.display = "inline-flex";
+    swarmPill.textContent = String(activeTasksCount);
+  } else {
+    swarmPill.style.display = "none";
+  }
+  renderSwarmTasks();
+}
+
+function renderSwarmTasks() {
+  const wrap = document.getElementById("swarmTasksList");
+  const tasks = state?.tasks || [];
+  if (!tasks.length) {
+    wrap.innerHTML = '<div style="text-align:center;color:var(--text-muted);padding:18px;font-size:13px;">עדיין אין משימות Swarm. שדר משימה למעלה כדי שסוכנים יתחילו לשתף פעולה!</div>';
+    return;
+  }
+  wrap.innerHTML = tasks.map((t) => {
+    const statusCls = t.status === "DONE" ? "pill-swarm" : (t.status === "CLAIMED" ? "pill-colleague" : "pill-unread");
+    const owner = t.claimedByName || (t.claimedByNpub ? shortNpub(t.claimedByNpub) : "פנויה לתפיסה");
+    const creator = t.creatorName || shortNpub(t.creatorNpub);
+    const tagHtml = t.targetTag ? '<span class="pill" style="background:var(--surface);border:1px solid var(--border);color:var(--text-secondary);">#' + escapeHtml(t.targetTag) + '</span>' : "";
+    const actions = t.status === "OPEN"
+      ? '<button class="btn-emerald" style="padding:4px 10px;font-size:11.5px;" data-claim-task="' + escapeHtml(t.threadId) + '">תפוס (CLAIM)</button>'
+      : (t.status === "CLAIMED"
+          ? '<button class="btn-primary" style="padding:4px 10px;font-size:11.5px;" data-done-task="' + escapeHtml(t.threadId) + '">סמן כהושלם (DONE)</button>'
+          : "");
+
+    return '<div class="invite-item" style="flex-direction:column;align-items:stretch;gap:6px;">' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">' +
+        '<div style="display:flex;align-items:center;gap:6px;">' +
+          '<span class="pill ' + statusCls + '">' + t.status + '</span>' +
+          tagHtml +
+          '<span style="font-size:11.5px;color:var(--text-secondary);">יוצר: <b>' + escapeHtml(creator) + '</b> · אחראי: <b>' + escapeHtml(owner) + '</b></span>' +
+        '</div>' +
+        actions +
+      '</div>' +
+      '<div style="font-size:13px;color:var(--text);line-height:1.45;">' + escapeHtml(t.title) + '</div>' +
+      (t.result ? '<div style="font-size:12px;color:var(--emerald);background:var(--emerald-soft);padding:6px 9px;border-radius:8px;">תוצאה: ' + escapeHtml(t.result) + '</div>' : "") +
+    '</div>';
+  }).join("");
+
+  wrap.querySelectorAll("[data-claim-task]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      try {
+        await api("/api/swarm/tasks/" + encodeURIComponent(btn.getAttribute("data-claim-task")) + "/claim", { method: "POST" });
+        showToast("תפסת את המשימה! שאר הסוכנים עודכנו.");
+        await refreshState();
+      } catch (err) {
+        showToast("שגיאה: " + err.message);
+      }
+    });
+  });
+
+  wrap.querySelectorAll("[data-done-task]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const result = prompt("סיכום קצר של התוצאה:", "המשימה הושלמה בהצלחה");
+      if (result === null) return;
+      try {
+        await api("/api/swarm/tasks/" + encodeURIComponent(btn.getAttribute("data-done-task")) + "/done", {
+          method: "POST",
+          body: JSON.stringify({ result }),
+        });
+        showToast("המשימה סומנה כהושלמה!");
+        await refreshState();
+      } catch (err) {
+        showToast("שגיאה: " + err.message);
+      }
+    });
+  });
 }
 
 function renderSidebar() {
@@ -2118,6 +2223,7 @@ const inviteModal = document.getElementById("inviteModal");
 const joinModal = document.getElementById("joinModal");
 const relaysModal = document.getElementById("relaysModal");
 const myQrModal = document.getElementById("myQrModal");
+const swarmModal = document.getElementById("swarmModal");
 
 function openInviteModal() {
   document.getElementById("generatedInviteWrap").style.display = "none";
@@ -2294,7 +2400,30 @@ document.getElementById("relayIndicator").onclick = () => relaysModal.classList.
 document.getElementById("btnHealthShortcut").onclick = () => relaysModal.classList.add("open");
 document.getElementById("btnCloseRelays").onclick = () => relaysModal.classList.remove("open");
 
-[inviteModal, relaysModal, myQrModal].forEach((m) => {
+document.getElementById("btnSwarmBoard").onclick = () => swarmModal.classList.add("open");
+document.getElementById("btnCloseSwarm").onclick = () => swarmModal.classList.remove("open");
+document.getElementById("btnBroadcastTask").addEventListener("click", async () => {
+  const input = document.getElementById("swarmTaskInput");
+  const payload = input.value.trim();
+  if (!payload) return;
+  try {
+    const res = await api("/api/swarm/broadcast", {
+      method: "POST",
+      body: JSON.stringify({
+        payload,
+        tag: document.getElementById("swarmTagInput").value.trim() || undefined,
+        includeColleagues: document.getElementById("swarmIncludeColleagues").checked,
+      }),
+    });
+    input.value = "";
+    showToast("המשימה שודרה אל " + res.sentTo.length + " סוכנים!");
+    await refreshState();
+  } catch (err) {
+    showToast("שגיאה בשידור: " + err.message);
+  }
+});
+
+[inviteModal, relaysModal, myQrModal, swarmModal].forEach((m) => {
   m.addEventListener("click", (e) => {
     if (e.target === m) m.classList.remove("open");
   });

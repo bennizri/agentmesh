@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import WebSocket from "ws";
 import { finalizeEvent, verifyEvent, type Event } from "nostr-tools/pure";
 import * as nip19 from "nostr-tools/nip19";
@@ -37,10 +38,16 @@ import {
 import {
   evaluateInboundPolicy,
   evaluateSenderAccess,
+  isPayloadOversized,
+  MAX_CIPHERTEXT_BYTES,
   PeerRateLimiter,
   scanForSecrets,
 } from "./security.js";
-import { MessageStore, type StoredMessage } from "./storage.js";
+import {
+  MessageStore,
+  type StoredMessage,
+  type SwarmTask,
+} from "./storage.js";
 
 /**
  * Wrap `ws` with a default 'error' listener so Node.js never crashes with an
@@ -81,8 +88,31 @@ export interface SendMessageParams {
   type: MessageType;
   payload: string;
   threadId?: string;
+  hopsOverride?: number;
   maxHops?: number;
   publishTimeoutMs?: number;
+}
+
+export interface BroadcastTaskParams {
+  payload: string;
+  tag?: string;
+  includeColleagues?: boolean;
+  maxHops?: number;
+  publishTimeoutMs?: number;
+}
+
+export interface BroadcastTaskResult {
+  threadId: string;
+  task: SwarmTask;
+  sentTo: Array<{ name: string; npub: string; trust: string; eventId: string }>;
+  failedPeers: Array<{ name: string; npub: string; error: string }>;
+}
+
+export interface ClaimTaskResult {
+  claimed: boolean;
+  reason?: string;
+  task: SwarmTask | null;
+  notifiedPeers: string[];
 }
 
 export interface SendMessageResult {
@@ -117,6 +147,7 @@ export interface SubscribeHandlers {
       | "UNKNOWN_SENDER"
       | "CONTACT_BLOCKED"
       | "SENT_WHILE_BLOCKED"
+      | "PAYLOAD_TOO_LARGE"
       | "RATE_LIMITED"
       | "NODE_OFFLINE",
     reason: string,
@@ -260,10 +291,9 @@ export class NostrClient {
       }
     }
 
-    const { hops, maxHops: threadMaxHops } = this.store.getNextHopsForThread(
-      params.threadId,
-      params.maxHops
-    );
+    const { hops: nextThreadHops, maxHops: threadMaxHops } =
+      this.store.getNextHopsForThread(params.threadId, params.maxHops);
+    const hops = params.hopsOverride ?? nextThreadHops;
     const effectiveMaxHops =
       params.maxHops !== undefined
         ? Math.min(params.maxHops, threadMaxHops)
@@ -385,6 +415,215 @@ export class NostrClient {
   async sendMessage(params: SendMessageParams): Promise<SendMessageResult> {
     const prepared = this.prepareSignedMessage(params);
     return this.publishPreparedMessage(prepared, params.publishTimeoutMs ?? 10_000);
+  }
+
+  /**
+   * Fans out a single Swarm TASK (same threadId, hops=0) with per-peer NIP-44
+   * E2EE encryption to all eligible peers (default: TRUSTED_SWARM only,
+   * optionally filtered by contact tag).
+   */
+  async broadcastTask(params: BroadcastTaskParams): Promise<BroadcastTaskResult> {
+    const config = this.refreshConfig();
+    if (!config.security.connectionEnabled) {
+      throw new Error("AgentMesh node is currently OFFLINE.");
+    }
+
+    const normalizedTag = params.tag?.trim().toLowerCase() || undefined;
+    const targets = config.contacts.filter((c) => {
+      if (c.blocked) return false;
+      if (!params.includeColleagues && c.trust !== "TRUSTED_SWARM") return false;
+      if (normalizedTag) {
+        return c.tags.some((t) => t.toLowerCase() === normalizedTag);
+      }
+      return true;
+    });
+
+    if (targets.length === 0) {
+      const scope = params.includeColleagues ? "active contacts" : "TRUSTED_SWARM peers";
+      const tagNote = normalizedTag ? ` with tag "${normalizedTag}"` : "";
+      throw new Error(`No ${scope} found${tagNote} to broadcast task to.`);
+    }
+
+    // Run Outbound DLP once before fanning out
+    if (config.security.enableOutboundDlp) {
+      const scan = scanForSecrets(params.payload);
+      if (scan.blocked) {
+        const rules = scan.findings.map((f) => f.rule).join(", ");
+        throw new Error(
+          `Outbound DLP blocked swarm broadcast containing potential secret(s): [${rules}].`
+        );
+      }
+    }
+
+    const threadId = crypto.randomUUID();
+    const sentTo: BroadcastTaskResult["sentTo"] = [];
+    const failedPeers: BroadcastTaskResult["failedPeers"] = [];
+
+    const outcomes = await Promise.allSettled(
+      targets.map(async (peer) => {
+        const res = await this.sendMessage({
+          to: peer.npub,
+          type: "TASK",
+          payload: params.payload,
+          threadId,
+          hopsOverride: 0,
+          maxHops: params.maxHops,
+          publishTimeoutMs: params.publishTimeoutMs,
+        });
+        return { peer, res };
+      })
+    );
+
+    outcomes.forEach((outcome, idx) => {
+      const peer = targets[idx]!;
+      if (outcome.status === "fulfilled") {
+        sentTo.push({
+          name: peer.name,
+          npub: peer.npub,
+          trust: peer.trust,
+          eventId: outcome.value.res.eventId,
+        });
+      } else {
+        failedPeers.push({
+          name: peer.name,
+          npub: peer.npub,
+          error:
+            outcome.reason instanceof Error
+              ? outcome.reason.message
+              : String(outcome.reason),
+        });
+      }
+    });
+
+    if (sentTo.length === 0) {
+      throw new Error(
+        `Failed to broadcast task to any peer (${failedPeers.map((f) => `${f.name}: ${f.error}`).join("; ")})`
+      );
+    }
+
+    const task = this.store.recordBroadcastTask({
+      threadId,
+      title: params.payload,
+      creatorNpub: this.keypair.npub,
+      participants: sentTo.map((s) => s.npub),
+      targetTag: normalizedTag,
+    });
+
+    return { threadId, task, sentTo, failedPeers };
+  }
+
+  /**
+   * Atomically claims an OPEN Swarm task locally and announces CLAIMED to the
+   * creator and any other known participants on that thread.
+   */
+  async claimTask(threadId: string, note?: string): Promise<ClaimTaskResult> {
+    const config = this.refreshConfig();
+    if (!config.security.connectionEnabled) {
+      throw new Error("AgentMesh node is currently OFFLINE.");
+    }
+
+    const attempt = this.store.tryClaimTask(threadId, this.keypair.npub);
+    if (!attempt.claimed || !attempt.task) {
+      return {
+        claimed: false,
+        reason: attempt.reason,
+        task: attempt.task,
+        notifiedPeers: [],
+      };
+    }
+
+    const recipients = Array.from(
+      new Set([
+        attempt.task.creatorNpub,
+        ...attempt.task.participants,
+        ...config.contacts
+          .filter((c) => !c.blocked && c.trust === "TRUSTED_SWARM")
+          .map((c) => c.npub),
+      ])
+    ).filter((npub) => {
+      if (npub === this.keypair.npub) return false;
+      const contact = findContactByNpub(npub, config);
+      return !contact?.blocked;
+    });
+
+    const { hops } = this.store.getNextHopsForThread(threadId);
+    const payload =
+      note?.trim() || `Claimed by ${config.name} (${this.keypair.npub})`;
+
+    const notifiedPeers: string[] = [];
+    await Promise.allSettled(
+      recipients.map(async (npub) => {
+        await this.sendMessage({
+          to: npub,
+          type: "CLAIMED",
+          payload,
+          threadId,
+          hopsOverride: hops,
+        });
+        notifiedPeers.push(npub);
+      })
+    );
+
+    return {
+      claimed: true,
+      task: this.store.getTask(threadId),
+      notifiedPeers,
+    };
+  }
+
+  /**
+   * Marks a Swarm task DONE and sends the final result to the task creator and
+   * known participants on that thread.
+   */
+  async completeTask(
+    threadId: string,
+    result: string
+  ): Promise<{ task: SwarmTask | null; notifiedPeers: string[] }> {
+    const config = this.refreshConfig();
+    if (!config.security.connectionEnabled) {
+      throw new Error("AgentMesh node is currently OFFLINE.");
+    }
+
+    const existing = this.store.getTask(threadId);
+    if (!existing) {
+      throw new Error(`Task "${threadId}" not found.`);
+    }
+
+    const recipients = Array.from(
+      new Set([existing.creatorNpub, ...existing.participants])
+    ).filter((npub) => {
+      if (npub === this.keypair.npub) return false;
+      const contact = findContactByNpub(npub, config);
+      return !contact?.blocked;
+    });
+
+    const { hops } = this.store.getNextHopsForThread(threadId);
+    const notifiedPeers: string[] = [];
+
+    const outcomes = await Promise.allSettled(
+      recipients.map(async (npub) => {
+        await this.sendMessage({
+          to: npub,
+          type: "DONE",
+          payload: result,
+          threadId,
+          hopsOverride: hops,
+        });
+        notifiedPeers.push(npub);
+      })
+    );
+
+    if (recipients.length > 0 && notifiedPeers.length === 0) {
+      const firstErr = outcomes.find((o) => o.status === "rejected");
+      throw new Error(
+        `Failed to notify any peer of task completion: ${firstErr && firstErr.status === "rejected" ? String(firstErr.reason) : "unknown error"}`
+      );
+    }
+
+    return {
+      task: this.store.getTask(threadId),
+      notifiedPeers,
+    };
   }
 
   async joinWithInviteLink(
@@ -872,6 +1111,16 @@ export class NostrClient {
         return;
       }
 
+      if (isPayloadOversized(event.content)) {
+        handlers.onDropped?.(
+          senderNpub,
+          "PAYLOAD_TOO_LARGE",
+          `Dropped oversized pairing event (> ${MAX_CIPHERTEXT_BYTES} bytes).`,
+          event.id
+        );
+        return;
+      }
+
       const existingContact = findContactByNpub(senderNpub, latestConfig);
       if (existingContact?.blocked) {
         handlers.onDropped?.(
@@ -1019,7 +1268,17 @@ export class NostrClient {
         return;
       }
 
-      // Layer 2: Per-peer rate limit BEFORE decrypting
+      // Layer 2: Per-peer rate limit & 64KB ciphertext ceiling BEFORE decrypting
+      if (isPayloadOversized(event.content)) {
+        handlers.onDropped?.(
+          senderNpub,
+          "PAYLOAD_TOO_LARGE",
+          `Dropped oversized ciphertext from ${senderContact?.name ?? senderNpub} (> ${MAX_CIPHERTEXT_BYTES} bytes).`,
+          event.id
+        );
+        return;
+      }
+
       const rate = this.rateLimiter.checkAndRecord(
         senderNpub,
         latestConfig.security.maxMessagesPerMinutePerPeer

@@ -2,6 +2,16 @@ import type { Contact, SecurityConfig } from "./identity.js";
 import type { MessageEnvelope, MessageType } from "./protocol.js";
 
 /**
+ * Hard ceiling on encrypted NIP-44 ciphertext size before attempting decryption,
+ * preventing CPU/memory DoS from oversized relay events.
+ */
+export const MAX_CIPHERTEXT_BYTES = 65_536;
+
+export function isPayloadOversized(content: string): boolean {
+  return Buffer.byteLength(content, "utf8") > MAX_CIPHERTEXT_BYTES;
+}
+
+/**
  * Message types that imply remote execution or workflow state mutation.
  * COLLEAGUE peers are quarantined on these types by default and must be
  * explicitly approved by a human before the local AI can see them.
