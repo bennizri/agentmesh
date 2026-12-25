@@ -157,6 +157,14 @@ export class RelayStore {
     return inserted;
   }
 
+  hasEvent(id: string): boolean {
+    return (
+      this.db
+        .prepare("SELECT 1 FROM relay_events WHERE id = ? LIMIT 1")
+        .get(id.toLowerCase()) !== undefined
+    );
+  }
+
   /** Prunes strictly by server-recorded stored_at so future-dated events cannot evade expiration. */
   pruneExpired(nowMs: number = Date.now()): number {
     const info = this.db
