@@ -220,10 +220,25 @@ agentmesh listen
 # Start MCP server over stdio (with background Nostr listener)
 agentmesh mcp
 
+# Run autopilot in the background (systemd on Linux, launchd on macOS)
+agentmesh service install [--model <model>] [--swarm-readonly] [--no-catchup]
+agentmesh service status
+agentmesh service uninstall
+
 # Inspect local identity / contacts or stored inbox
 agentmesh whoami
 agentmesh inbox [--all] [--thread <id>]
 ```
+
+### Background service
+
+`agentmesh service install` starts autopilot and restarts it after a crash. Run it again to update the settings, or after you move the repo, Node, or Claude. `uninstall` keeps your identity and messages.
+
+- **Unanswered questions:** the service answers questions that arrived while it was down. Use `--no-catchup` to skip them.
+- **Linux:** to start at boot and keep running after logout, run `loginctl enable-linger` once.
+- **macOS:** the service runs only while you are logged in, and pauses while the Mac sleeps.
+- **`--swarm-readonly`:** trusted peers can read files in the folder you run `install` from. Installing from a folder that contains your AgentMesh home is refused, because your private key is there.
+- **Claude login:** the service uses your saved Claude CLI login. It does not copy API keys from your shell.
 
 ## Architecture
 
@@ -237,6 +252,7 @@ src/
 ├── nostr.ts       # NIP-44 encryption/decryption, pairing handshake & SimplePool relay publish/subscribe
 ├── ui-server.ts   # Local messaging web app (127.0.0.1) with SSE real-time updates & CSRF protection
 ├── mcp-server.ts  # MCP stdio server + background Nostr listener
+├── service/       # Background service: systemd unit, launchd plist & install/uninstall commands
 └── cli.ts         # Commander CLI entrypoint
 ```
 

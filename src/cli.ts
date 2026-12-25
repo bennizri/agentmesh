@@ -23,6 +23,7 @@ import {
   isValidMessageType,
   MESSAGE_TYPES,
 } from "./protocol.js";
+import { registerServiceCommands } from "./service/commands.js";
 import { MessageStore } from "./storage.js";
 import { startUiServer } from "./ui-server.js";
 
@@ -685,6 +686,8 @@ program
     const contact = setContactBlocked(nameOrNpub, false);
     console.log(`Unblocked peer "${contact.name}" (${contact.npub}).`);
   });
+
+registerServiceCommands(program);
 
 program.parseAsync(process.argv).catch((err: unknown) => {
   const message = err instanceof Error ? err.message : String(err);
