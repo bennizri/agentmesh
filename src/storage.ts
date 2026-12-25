@@ -1357,17 +1357,43 @@ export class MessageStore {
   }
 
   approveQuarantinedMessage(idOrPrefix: string): StoredMessage {
-    const row = this.findQuarantinedByIdOrPrefix(idOrPrefix);
-    this.db
-      .prepare(
-        `UPDATE messages SET status = 'accepted', read = 0 WHERE id = ?`
-      )
-      .run(row.id);
+    const tx = this.db.transaction((): StoredMessage => {
+      const row = this.findQuarantinedByIdOrPrefix(idOrPrefix);
+      this.db
+        .prepare(
+          `UPDATE messages SET status = 'accepted', read = 0 WHERE id = ?`
+        )
+        .run(row.id);
 
-    const updated = this.db
-      .prepare("SELECT * FROM messages WHERE id = ?")
-      .get(row.id) as MessageRow;
-    return rowToStoredMessage(updated);
+      const updated = this.db
+        .prepare("SELECT * FROM messages WHERE id = ?")
+        .get(row.id) as MessageRow;
+      const msg = rowToStoredMessage(updated);
+
+      if (
+        msg.type === "TASK" ||
+        msg.type === "CLAIMED" ||
+        msg.type === "DONE"
+      ) {
+        this.syncTaskFromEnvelope(
+          {
+            id: msg.id,
+            threadId: msg.threadId,
+            type: msg.type,
+            from: msg.fromNpub,
+            hops: msg.hops,
+            maxHops: msg.maxHops,
+            payload: msg.payload,
+            timestamp: msg.timestamp,
+          },
+          msg.toNpub
+        );
+      }
+
+      return msg;
+    });
+
+    return tx();
   }
 
   rejectQuarantinedMessage(idOrPrefix: string): StoredMessage {

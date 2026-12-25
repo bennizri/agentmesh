@@ -1517,4 +1517,65 @@ describe("agentmesh MVP", () => {
       storeB.close();
     }
   });
+
+  it("syncs quarantined COLLEAGUE TASK/CLAIMED/DONE messages into the Swarm tasks table upon human approval", async () => {
+    const homeLead = path.join(tmpRoot, "quar-swarm-lead");
+    const homePartner = path.join(tmpRoot, "quar-swarm-partner");
+
+    const cfgLead = initIdentity({ name: "lead", relays: [relay.url], homeDir: homeLead });
+    const cfgPartner = initIdentity({ name: "partner", relays: [relay.url], homeDir: homePartner });
+
+    addContact({ name: "partner", npub: cfgPartner.npub, trust: "COLLEAGUE", homeDir: homeLead });
+    addContact({ name: "lead", npub: cfgLead.npub, trust: "COLLEAGUE", homeDir: homePartner });
+
+    const storeLead = new MessageStore(getDatabasePath(homeLead));
+    const storePartner = new MessageStore(getDatabasePath(homePartner));
+    const clientLead = new NostrClient({ store: storeLead, homeDir: homeLead });
+    const clientPartner = new NostrClient({ store: storePartner, homeDir: homePartner });
+
+    try {
+      clientLead.subscribe({});
+      clientPartner.subscribe({});
+      await new Promise((r) => setTimeout(r, 120));
+
+      // 1. Lead broadcasts a TASK including colleagues -> quarantined on Partner
+      const broadcast = await clientLead.broadcastTask({
+        payload: "Review PR #8 and report findings",
+        includeColleagues: true,
+      });
+      await new Promise((r) => setTimeout(r, 180));
+
+      // Must NOT appear in Partner's tasks table before approval
+      assert.equal(storePartner.getTask(broadcast.threadId), null);
+      const pendingOnPartner = storePartner.listQuarantinedMessages();
+      assert.equal(pendingOnPartner.length, 1);
+
+      // 2. Partner approves -> immediately synced to tasks as OPEN -> claimTask succeeds!
+      storePartner.approveQuarantinedMessage(pendingOnPartner[0]!.id);
+      assert.equal(storePartner.getTask(broadcast.threadId)?.status, "OPEN");
+
+      const claimed = await clientPartner.claimTask(broadcast.threadId, "On it");
+      assert.equal(claimed.claimed, true);
+      assert.equal(storePartner.getTask(broadcast.threadId)?.status, "CLAIMED");
+
+      // 3. Partner completes -> DONE arrives quarantined on Lead -> Lead approves -> board updates to DONE!
+      await clientPartner.completeTask(broadcast.threadId, "Reviewed PR #8: found 4 issues");
+      await new Promise((r) => setTimeout(r, 200));
+
+      const pendingOnLead = storeLead.listQuarantinedMessages();
+      assert.ok(pendingOnLead.length >= 1);
+      for (const q of pendingOnLead) {
+        storeLead.approveQuarantinedMessage(q.id);
+      }
+
+      const leadTask = storeLead.getTask(broadcast.threadId);
+      assert.equal(leadTask?.status, "DONE");
+      assert.equal(leadTask?.result, "Reviewed PR #8: found 4 issues");
+    } finally {
+      clientLead.close();
+      clientPartner.close();
+      storeLead.close();
+      storePartner.close();
+    }
+  });
 });
