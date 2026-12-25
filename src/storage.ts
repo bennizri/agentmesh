@@ -362,6 +362,29 @@ export class MessageStore {
     return row.cnt;
   }
 
+  /**
+   * Lightweight watermark reflecting any insert, read-status change, or
+   * quarantine decision made by this process or a sibling process (e.g. MCP/CLI).
+   */
+  getChangeWatermark(): string {
+    const row = this.db
+      .prepare(
+        `SELECT
+           COUNT(*) as total,
+           COALESCE(MAX(created_at), 0) as max_created,
+           COALESCE(SUM(CASE WHEN read = 0 THEN 1 ELSE 0 END), 0) as unread,
+           COALESCE(SUM(CASE WHEN status = 'quarantined' THEN 1 ELSE 0 END), 0) as quarantined
+         FROM messages`
+      )
+      .get() as {
+        total: number;
+        max_created: number;
+        unread: number;
+        quarantined: number;
+      };
+    return `${row.total}:${row.max_created}:${row.unread}:${row.quarantined}`;
+  }
+
   private findQuarantinedByIdOrPrefix(idOrPrefix: string): MessageRow {
     const trimmed = idOrPrefix.trim();
     if (!trimmed) {

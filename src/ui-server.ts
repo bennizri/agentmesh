@@ -1,9 +1,11 @@
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
+import fs from "node:fs";
 import http from "node:http";
 import QRCode from "qrcode";
 import {
   addContact,
+  getConfigPath,
   getDatabasePath,
   getNodeHome,
   isValidTrustLevel,
@@ -208,6 +210,32 @@ export async function startUiServer(
     nostr.subscribe(subscribeHandlers);
   }
 
+  // Watch SQLite + config.json so changes made by sibling processes (like
+  // `agentmesh mcp` in Claude/T3 or CLI commands) push live to open UI tabs.
+  const configPath = getConfigPath(homeDir);
+  let lastDbWatermark = store.getChangeWatermark();
+  let lastConfigMtime = fs.existsSync(configPath)
+    ? fs.statSync(configPath).mtimeMs
+    : 0;
+
+  const syncWatcher = setInterval(() => {
+    if (sseClients.size === 0) return;
+    try {
+      const nextDb = store.getChangeWatermark();
+      const nextCfgMtime = fs.existsSync(configPath)
+        ? fs.statSync(configPath).mtimeMs
+        : 0;
+      if (nextDb !== lastDbWatermark || nextCfgMtime !== lastConfigMtime) {
+        lastDbWatermark = nextDb;
+        lastConfigMtime = nextCfgMtime;
+        broadcast("state_changed", { reason: "external_sync" });
+      }
+    } catch {
+      // Ignore transient stat/read errors
+    }
+  }, 800);
+  syncWatcher.unref();
+
   const buildStatePayload = () => {
     const latest = nostr.refreshConfig();
     const summaries = store.getPeerSummaries();
@@ -283,9 +311,11 @@ export async function startUiServer(
       if (method === "GET" && pathname === "/api/events") {
         res.writeHead(200, {
           "Content-Type": "text/event-stream",
-          "Cache-Control": "no-cache",
+          "Cache-Control": "no-cache, no-transform",
           Connection: "keep-alive",
+          "X-Accel-Buffering": "no",
         });
+        res.flushHeaders();
         res.write(`event: connected\ndata: ${JSON.stringify({ ok: true })}\n\n`);
         sseClients.add(res);
         const keepalive = setInterval(() => {
@@ -534,6 +564,7 @@ export async function startUiServer(
   const close = async () => {
     if (closed) return;
     closed = true;
+    clearInterval(syncWatcher);
     for (const client of sseClients) {
       try {
         client.end();

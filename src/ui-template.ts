@@ -1368,6 +1368,9 @@ let selectedNpub = null;
 let selectedInviteTrust = "COLLEAGUE";
 let searchQuery = "";
 let lastQrSvg = "";
+let lastMessagesSig = "";
+let refreshInFlight = false;
+let refreshQueued = false;
 
 const SUN_ICON = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
 const MOON_ICON = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
@@ -1430,6 +1433,11 @@ async function api(path, opts = {}) {
       ...(opts.headers || {}),
     },
   });
+  if (res.status === 401) {
+    // Server restarted with a fresh session token -> reload cleanly
+    window.location.reload();
+    throw new Error("Session refreshed");
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
   return data;
@@ -1454,20 +1462,34 @@ function escapeHtml(str) {
 }
 
 async function refreshState() {
-  state = await api("/api/state");
-  renderTopbar();
-  renderSidebar();
-  renderActiveInvites();
-  renderRelaysList();
-  if (selectedNpub) {
-    if (!state.contacts.some((c) => c.npub === selectedNpub)) {
-      selectedNpub = null;
-      renderWelcome();
+  if (refreshInFlight) {
+    refreshQueued = true;
+    return;
+  }
+  refreshInFlight = true;
+  try {
+    state = await api("/api/state");
+    renderTopbar();
+    renderSidebar();
+    renderActiveInvites();
+    renderRelaysList();
+    if (selectedNpub) {
+      if (!state.contacts.some((c) => c.npub === selectedNpub)) {
+        selectedNpub = null;
+        lastMessagesSig = "";
+        renderWelcome();
+      } else {
+        await loadMessages(selectedNpub);
+      }
     } else {
-      await loadMessages(selectedNpub);
+      renderWelcome();
     }
-  } else {
-    renderWelcome();
+  } finally {
+    refreshInFlight = false;
+    if (refreshQueued) {
+      refreshQueued = false;
+      void refreshState();
+    }
   }
 }
 
@@ -1680,6 +1702,16 @@ async function loadMessages(npub) {
 
   const data = await api("/api/messages/" + encodeURIComponent(npub));
   const container = document.getElementById("chatMessages");
+  const nextSig =
+    npub +
+    "::" +
+    data.messages
+      .map((m) => m.id + ":" + m.status + ":" + (m.read ? 1 : 0))
+      .join("|");
+  if (nextSig === lastMessagesSig) {
+    return;
+  }
+  lastMessagesSig = nextSig;
 
   if (!data.messages.length) {
     container.innerHTML =
@@ -1923,8 +1955,13 @@ document.getElementById("composer").addEventListener("submit", async (e) => {
   }
 });
 
+let activeEventSource = null;
 function connectEvents() {
+  if (activeEventSource) {
+    try { activeEventSource.close(); } catch {}
+  }
   const es = new EventSource("/api/events?token=" + encodeURIComponent(API_TOKEN));
+  activeEventSource = es;
   es.addEventListener("message", () => refreshState());
   es.addEventListener("quarantined", () => {
     showToast("התקבלה הודעה בהסגר — ממתינה לאישור שלך!");
@@ -1945,7 +1982,26 @@ function connectEvents() {
     refreshState();
   });
   es.addEventListener("state_changed", () => refreshState());
+  es.onerror = () => {
+    try { es.close(); } catch {}
+    setTimeout(() => {
+      refreshState().then(connectEvents).catch(() => {});
+    }, 1500);
+  };
 }
+
+// Safety net: keep UI fresh even if browser throttles background SSE streams
+setInterval(() => {
+  if (document.visibilityState === "visible") {
+    refreshState().catch(() => {});
+  }
+}, 2500);
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") {
+    refreshState().catch(() => {});
+  }
+});
 
 (function checkInitialHash() {
   const hash = window.location.hash || "";
