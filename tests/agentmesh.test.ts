@@ -1448,4 +1448,73 @@ describe("agentmesh MVP", () => {
       storeW3.close();
     }
   });
+
+  it("relays Swarm CLAIMED and DONE updates via the coordinator when workers are not paired with each other (hub-and-spoke)", async () => {
+    const homeHub = path.join(tmpRoot, "hub-coord");
+    const homeMgrA = path.join(tmpRoot, "hub-mgr-a");
+    const homeMgrB = path.join(tmpRoot, "hub-mgr-b");
+
+    const cfgHub = initIdentity({ name: "hub-manager", relays: [relay.url], homeDir: homeHub });
+    const cfgMgrA = initIdentity({ name: "mgr-a", relays: [relay.url], homeDir: homeMgrA });
+    const cfgMgrB = initIdentity({ name: "mgr-b", relays: [relay.url], homeDir: homeMgrB });
+
+    // Hub knows both managers; mgr-a and mgr-b ONLY know hub (NOT each other!)
+    addContact({ name: "mgr-a", npub: cfgMgrA.npub, trust: "TRUSTED_SWARM", homeDir: homeHub });
+    addContact({ name: "mgr-b", npub: cfgMgrB.npub, trust: "TRUSTED_SWARM", homeDir: homeHub });
+    addContact({ name: "hub-manager", npub: cfgHub.npub, trust: "TRUSTED_SWARM", homeDir: homeMgrA });
+    addContact({ name: "hub-manager", npub: cfgHub.npub, trust: "TRUSTED_SWARM", homeDir: homeMgrB });
+
+    const storeHub = new MessageStore(getDatabasePath(homeHub));
+    const storeA = new MessageStore(getDatabasePath(homeMgrA));
+    const storeB = new MessageStore(getDatabasePath(homeMgrB));
+
+    const clientHub = new NostrClient({ store: storeHub, homeDir: homeHub });
+    const clientA = new NostrClient({ store: storeA, homeDir: homeMgrA });
+    const clientB = new NostrClient({ store: storeB, homeDir: homeMgrB });
+
+    try {
+      clientHub.subscribe({});
+      clientA.subscribe({});
+      clientB.subscribe({});
+      await new Promise((r) => setTimeout(r, 120));
+
+      const broadcast = await clientHub.broadcastTask({
+        payload: "Ship billing webhook handler",
+      });
+      await new Promise((r) => setTimeout(r, 180));
+
+      assert.equal(storeA.getTask(broadcast.threadId)?.status, "OPEN");
+      assert.equal(storeB.getTask(broadcast.threadId)?.status, "OPEN");
+
+      // mgr-a claims -> hub relays CLAIMED to mgr-b automatically
+      const claimA = await clientA.claimTask(broadcast.threadId, "Taking billing webhook");
+      assert.equal(claimA.claimed, true);
+      await new Promise((r) => setTimeout(r, 250));
+
+      assert.equal(storeHub.getTask(broadcast.threadId)?.status, "CLAIMED");
+      assert.equal(storeHub.getTask(broadcast.threadId)?.claimedByNpub, cfgMgrA.npub);
+      assert.equal(storeB.getTask(broadcast.threadId)?.status, "CLAIMED");
+
+      // mgr-b duplicate claim is rejected even though mgr-b never paired with mgr-a!
+      const claimB = await clientB.claimTask(broadcast.threadId);
+      assert.equal(claimB.claimed, false);
+      assert.match(claimB.reason ?? "", /already claimed/i);
+
+      // mgr-a completes -> hub relays DONE to mgr-b automatically
+      await clientA.completeTask(broadcast.threadId, "Merged PR #99");
+      await new Promise((r) => setTimeout(r, 250));
+
+      assert.equal(storeHub.getTask(broadcast.threadId)?.status, "DONE");
+      assert.equal(storeHub.getTask(broadcast.threadId)?.result, "Merged PR #99");
+      assert.equal(storeB.getTask(broadcast.threadId)?.status, "DONE");
+      assert.match(storeB.getTask(broadcast.threadId)?.result ?? "", /Merged PR #99/);
+    } finally {
+      clientHub.close();
+      clientA.close();
+      clientB.close();
+      storeHub.close();
+      storeA.close();
+      storeB.close();
+    }
+  });
 });

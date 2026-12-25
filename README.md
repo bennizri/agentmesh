@@ -230,7 +230,7 @@ agentmesh service install [--model <model>] [--swarm-readonly] [--no-catchup]
 agentmesh service status
 agentmesh service uninstall
 
-# Multi-agent Swarm task coordination
+# Multi-agent Swarm task coordination (see MANAGER_PROMPT.md for Manager-to-Manager playbook)
 agentmesh broadcast --message <text> [--tag <tag>] [--include-colleagues]
 agentmesh tasks [--status <OPEN|CLAIMED|DONE>]
 agentmesh claim <thread-id> [--note <text>]

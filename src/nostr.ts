@@ -1388,6 +1388,12 @@ export class NostrClient {
         return;
       }
 
+      const prevTask =
+        validation.envelope.type === "CLAIMED" ||
+        validation.envelope.type === "DONE"
+          ? this.store.getTask(validation.envelope.threadId)
+          : null;
+
       const { inserted, message } = this.store.saveMessage({
         envelope: validation.envelope,
         nostrEventId: event.id,
@@ -1399,12 +1405,73 @@ export class NostrClient {
 
       if (inserted) {
         handlers.onMessage?.(message, senderContact);
+        this.maybeRelaySwarmTaskUpdate(
+          validation.envelope,
+          prevTask,
+          senderContact?.name
+        );
       }
     } catch (err) {
       handlers.onError?.(
         err instanceof Error ? err : new Error(String(err)),
         event.id
       );
+    }
+  }
+
+  /**
+   * Hub-and-spoke Swarm Coordinator Relay:
+   * When WE created/broadcast a Swarm task and receive an inbound CLAIMED or DONE
+   * that transitions its status, automatically forward that state update to all
+   * other active participants so peers who are not directly paired with each other
+   * still stay in sync and avoid duplicate work.
+   */
+  private maybeRelaySwarmTaskUpdate(
+    envelope: MessageEnvelope,
+    prevTask: SwarmTask | null,
+    senderName?: string
+  ): void {
+    if (envelope.type !== "CLAIMED" && envelope.type !== "DONE") return;
+    if (!prevTask || prevTask.creatorNpub !== this.keypair.npub) return;
+
+    const isClaimTransition =
+      envelope.type === "CLAIMED" && prevTask.status === "OPEN";
+    const isDoneTransition =
+      envelope.type === "DONE" && prevTask.status !== "DONE";
+    if (!isClaimTransition && !isDoneTransition) return;
+
+    const config = this.refreshConfig();
+    if (!config.security.connectionEnabled) return;
+
+    const targets = Array.from(new Set(prevTask.participants)).filter((npub) => {
+      if (npub === this.keypair.npub || npub === envelope.from) return false;
+      const contact = findContactByNpub(npub, config);
+      return Boolean(contact && !contact.blocked);
+    });
+    if (targets.length === 0) return;
+
+    const { hops, maxHops } = this.store.getNextHopsForThread(envelope.threadId);
+    if (hops > maxHops) return;
+
+    const actor = senderName ?? envelope.from;
+    const prefix =
+      envelope.type === "CLAIMED"
+        ? `[Claimed by ${actor}] `
+        : `[Completed by ${actor}] `;
+    const relayedPayload = envelope.payload.startsWith("[")
+      ? envelope.payload
+      : `${prefix}${envelope.payload}`;
+
+    for (const targetNpub of targets) {
+      void this.sendMessage({
+        to: targetNpub,
+        type: envelope.type,
+        payload: relayedPayload,
+        threadId: envelope.threadId,
+        hopsOverride: hops,
+      }).catch(() => {
+        // Best-effort relay; never interrupt inbound message handling
+      });
     }
   }
 
