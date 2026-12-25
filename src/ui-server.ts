@@ -87,6 +87,14 @@ function sendJson(
 }
 
 function openUrlInBrowser(url: string): void {
+  // Skip opening a browser on headless Linux servers
+  if (
+    process.platform === "linux" &&
+    !process.env.DISPLAY &&
+    !process.env.WAYLAND_DISPLAY
+  ) {
+    return;
+  }
   const cmd =
     process.platform === "darwin"
       ? "open"
@@ -96,6 +104,9 @@ function openUrlInBrowser(url: string): void {
   const args = process.platform === "win32" ? ["/c", "start", "", url] : [url];
   try {
     const child = spawn(cmd, args, { detached: true, stdio: "ignore" });
+    child.on("error", () => {
+      // Ignore ENOENT if browser launcher binary is missing
+    });
     child.unref();
   } catch {
     // Non-fatal if browser open fails (e.g. headless server)
