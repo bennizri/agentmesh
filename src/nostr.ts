@@ -1519,9 +1519,7 @@ export class NostrClient {
     if (!changesTask) return nothing;
 
     const verb = envelope.type === "CLAIMED" ? "Claimed" : "Completed";
-    const payload = envelope.payload.startsWith("[")
-      ? envelope.payload
-      : `[${verb} by ${senderName ?? envelope.from} (${envelope.from})] ${envelope.payload}`;
+    const payload = `[${verb} by ${senderName ?? envelope.from} (${envelope.from})] ${envelope.payload}`;
     const others = prevTask.participants.filter((npub) => npub !== envelope.from);
     return this.sendTaskUpdate(others, envelope, payload, hops);
   }

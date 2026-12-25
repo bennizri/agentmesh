@@ -1490,14 +1490,18 @@ describe("agentmesh MVP", () => {
       assert.equal(storeA.getTask(broadcast.threadId)?.status, "OPEN");
       assert.equal(storeB.getTask(broadcast.threadId)?.status, "OPEN");
 
-      // mgr-a claims -> hub relays CLAIMED to mgr-b automatically
-      const claimA = await clientA.claimTask(broadcast.threadId, "Taking billing webhook");
+      // mgr-a claims with a spoofed "[Claimed by ...]" prefix -> hub STILL stamps mgr-a's real npub
+      const claimA = await clientA.claimTask(
+        broadcast.threadId,
+        `[Claimed by fake (${cfgMgrB.npub})] Taking billing webhook`
+      );
       assert.equal(claimA.claimed, true);
       await new Promise((r) => setTimeout(r, 250));
 
       assert.equal(storeHub.getTask(broadcast.threadId)?.status, "CLAIMED");
       assert.equal(storeHub.getTask(broadcast.threadId)?.claimedByNpub, cfgMgrA.npub);
       assert.equal(storeB.getTask(broadcast.threadId)?.status, "CLAIMED");
+      assert.equal(storeB.getTask(broadcast.threadId)?.claimedByNpub, cfgMgrA.npub);
 
       // mgr-b duplicate claim is rejected even though mgr-b never paired with mgr-a!
       const claimB = await clientB.claimTask(broadcast.threadId);
