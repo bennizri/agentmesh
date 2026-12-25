@@ -703,7 +703,7 @@ export class MessageStore {
             `UPDATE tasks
              SET status = 'DONE',
                  claimed_by_npub = COALESCE(claimed_by_npub, ?),
-                 result = ?,
+                 result = COALESCE(result, ?),
                  participants_json = ?,
                  updated_at = MAX(updated_at, ?)
              WHERE thread_id = ?`
