@@ -4,7 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveClaudeBinary } from "../autopilot.js";
-import type { ServiceSpec } from "./types.js";
+import { findExecutableOnPath } from "../executables.js";
+import type { ServiceRole, ServiceSpec } from "./types.js";
 
 export interface ServiceOptions {
   model?: string;
@@ -53,20 +54,22 @@ export function resolveClaudePath(
   return found;
 }
 
-/** One service per node home, so a second node never replaces the first one's service. */
+/** One service per role and node home, so a second node never replaces the first one's service. */
 export function serviceName(
   homeDir: string,
   platform: NodeJS.Platform = process.platform,
-  userHome: string = os.homedir()
+  userHome: string = os.homedir(),
+  role: ServiceRole = "autopilot"
 ): string {
-  const base = platform === "darwin" ? "com.agentmesh.autopilot" : "agentmesh";
+  const linuxName = role === "worker" ? "agentmesh-worker" : "agentmesh";
+  const base = platform === "darwin" ? `com.agentmesh.${role}` : linuxName;
   if (path.resolve(homeDir) === path.join(userHome, ".agentmesh")) return base;
   const suffix = createHash("sha256").update(path.resolve(homeDir)).digest("hex").slice(0, 8);
   return `${base}-${suffix}`;
 }
 
-export function serviceLogPath(homeDir: string): string {
-  return path.join(homeDir, "autopilot.log");
+export function serviceLogPath(homeDir: string, role: ServiceRole = "autopilot"): string {
+  return path.join(homeDir, `${role}.log`);
 }
 
 /**
@@ -124,5 +127,25 @@ export function buildServiceSpec(
       AGENTMESH_CLAUDE_BIN: claudePath,
     },
     logPath: serviceLogPath(homeDir),
+  };
+}
+
+/** Always catches up on the last 24 hours, so a reboot loses no tasks. */
+export function buildWorkerServiceSpec(
+  homeDir: string,
+  runArgs: string[],
+  cliPath: string = resolveCliPath()
+): ServiceSpec {
+  const spec = buildServiceSpec(homeDir, {}, cliPath);
+  // The worker runs git and gh itself, wherever they are installed.
+  const toolDirs = ["git", "gh"].map((tool) => findExecutableOnPath(tool)).flatMap((file) => (file ? [path.dirname(file)] : []));
+  const pathDirs = [...(spec.environment.PATH ?? "").split(path.delimiter), ...toolDirs];
+  return {
+    ...spec,
+    name: serviceName(homeDir, process.platform, os.homedir(), "worker"),
+    description: `AgentMesh worker (${homeDir})`,
+    cliArgs: ["worker", "run", "--catchup", ...runArgs],
+    environment: { ...spec.environment, PATH: [...new Set(pathDirs)].join(path.delimiter) },
+    logPath: serviceLogPath(homeDir, "worker"),
   };
 }

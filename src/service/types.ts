@@ -7,7 +7,10 @@ export interface CommandResult {
 /** Runs a command without a shell. Injected so tests never touch the real supervisor. */
 export type CommandRunner = (command: string, args: string[]) => CommandResult;
 
-/** Everything a supervisor needs to start autopilot. All paths are absolute. */
+/** Each role is its own background service. */
+export type ServiceRole = "autopilot" | "worker";
+
+/** Everything a supervisor needs to start a service. All paths are absolute. */
 export interface ServiceSpec {
   /** systemd unit name (without ".service") or launchd label. */
   name: string;

@@ -211,7 +211,7 @@ function withTimeout<T>(
 }
 
 export class NostrClient {
-  private readonly homeDir: string;
+  readonly homeDir: string;
   private config: NodeConfig;
   private readonly keypair: Keypair;
   private readonly store: MessageStore;

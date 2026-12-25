@@ -17,6 +17,7 @@ import {
 } from "./providers.js";
 import { frameUntrustedPayload, sanitizeDisplayName } from "./security.js";
 import type { AutopilotJob, ClaimedAutopilotWork, MessageStore, StoredMessage } from "./storage.js";
+import { isWorkerRunning } from "./worker/lock.js";
 
 export { createClaudeCliResponder, resolveClaudeBinary };
 
@@ -243,6 +244,12 @@ export class AutopilotEngine {
     }
 
     const activeContact = latestContact;
+    // Autopilot has no tools, so its DONE would close a task that the worker is about to do.
+    if (msg.type === "TASK" && activeContact.trust === "TRUSTED_SWARM" && isWorkerRunning(this.nostr.homeDir)) {
+      if (job) this.store.markAutopilotJobSent(msg.id);
+      this.onLog?.("[autopilot] Left this TASK to the running worker.");
+      return;
+    }
     const senderName = sanitizeDisplayName(activeContact.name || msg.fromNpub);
 
     try {
