@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import http from "node:http";
+import QRCode from "qrcode";
 import {
   addContact,
   getDatabasePath,
@@ -109,6 +110,12 @@ export async function startUiServer(
   const config = loadConfig(homeDir);
   const store = new MessageStore(getDatabasePath(homeDir));
   const nostr = new NostrClient({ config, store, homeDir });
+  const myNpubQrSvg = await QRCode.toString(config.npub, {
+    type: "svg",
+    margin: 2,
+    width: 210,
+    color: { dark: "#0f172a", light: "#ffffff" },
+  });
 
   const sseClients = new Set<http.ServerResponse>();
 
@@ -174,6 +181,7 @@ export async function startUiServer(
       node: {
         name: latest.name,
         npub: latest.npub,
+        npubQrSvg: myNpubQrSvg,
         tags: latest.tags,
         relays: latest.relays,
         homeDir,
@@ -280,9 +288,15 @@ export async function startUiServer(
           ttlMinutes,
           homeDir,
         });
+        const qrSvg = await QRCode.toString(created.link, {
+          type: "svg",
+          margin: 2,
+          width: 220,
+          color: { dark: "#0f172a", light: "#ffffff" },
+        });
         nostr.refreshConfig();
         broadcast("state_changed", { reason: "invite_created" });
-        sendJson(res, 201, created);
+        sendJson(res, 201, { ...created, qrSvg });
         return;
       }
 

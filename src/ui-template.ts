@@ -1,36 +1,102 @@
 export function renderAppHtml(apiToken: string): string {
   return `<!DOCTYPE html>
-<html lang="he" dir="rtl">
+<html lang="he" dir="rtl" data-theme="light">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>AgentMesh — P2P AI Messenger</title>
 <style>
-  :root {
-    --bg: #09090b;
-    --bg-elevated: #111114;
-    --bg-surface: #18181c;
-    --bg-hover: #202026;
-    --bg-active: rgba(99, 102, 241, 0.14);
+  /* ── LIGHT MODE (DEFAULT — CRISP, AIRY, APPLE/NOTION FEEL) ── */
+  :root,
+  [data-theme="light"] {
+    --bg: #f4f6f9;
+    --bg-canvas: #eef1f6;
+    --canvas-dot: rgba(15, 23, 42, 0.055);
+    --surface: #ffffff;
+    --surface-2: #f8fafc;
+    --surface-hover: #f1f5f9;
+    --surface-active: #eef2ff;
+    --border: #e5e9f0;
+    --border-strong: #d5dce6;
+    --text: #0f172a;
+    --text-secondary: #475569;
+    --text-muted: #94a3b8;
+
+    --accent: #4f46e5;
+    --accent-hover: #4338ca;
+    --accent-soft: #eef2ff;
+    --accent-border: #c7d2fe;
+
+    --emerald: #059669;
+    --emerald-bright: #10b981;
+    --emerald-soft: #ecfdf5;
+    --emerald-border: #a7f3d0;
+
+    --amber: #d97706;
+    --amber-soft: #fffbeb;
+    --amber-border: #fcd34d;
+
+    --rose: #e11d48;
+    --rose-soft: #fff1f2;
+    --rose-border: #fecdd3;
+
+    --bubble-out: linear-gradient(135deg, #4f46e5 0%, #3b82f6 100%);
+    --bubble-out-text: #ffffff;
+    --bubble-in: #ffffff;
+    --bubble-in-text: #0f172a;
+
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+    --shadow-md: 0 6px 20px rgba(15, 23, 42, 0.07);
+    --shadow-lg: 0 24px 60px rgba(15, 23, 42, 0.16);
+    --topbar-bg: rgba(255, 255, 255, 0.88);
+    --switch-off: #cbd5e1;
+    --font: "SF Pro Display", -apple-system, BlinkMacSystemFont, "Heebo", "Segoe UI", Roboto, sans-serif;
+    --mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, monospace;
+  }
+
+  /* ── DARK MODE (REFINED SLATE, BRIGHT & READABLE) ─────────── */
+  [data-theme="dark"] {
+    --bg: #0f131a;
+    --bg-canvas: #0c1017;
+    --canvas-dot: rgba(255, 255, 255, 0.045);
+    --surface: #151b24;
+    --surface-2: #1b222e;
+    --surface-hover: #222b3a;
+    --surface-active: rgba(99, 102, 241, 0.16);
     --border: rgba(255, 255, 255, 0.08);
-    --border-strong: rgba(255, 255, 255, 0.14);
-    --text: #f4f4f5;
-    --text-secondary: #a1a1aa;
-    --text-muted: #71717a;
+    --border-strong: rgba(255, 255, 255, 0.15);
+    --text: #f1f5f9;
+    --text-secondary: #94a3b8;
+    --text-muted: #64748b;
+
     --accent: #6366f1;
     --accent-hover: #4f46e5;
     --accent-soft: rgba(99, 102, 241, 0.16);
-    --emerald: #10b981;
+    --accent-border: rgba(129, 140, 248, 0.35);
+
+    --emerald: #34d399;
+    --emerald-bright: #10b981;
     --emerald-soft: rgba(16, 185, 129, 0.14);
-    --amber: #f59e0b;
-    --amber-soft: rgba(245, 158, 11, 0.13);
-    --rose: #f43f5e;
+    --emerald-border: rgba(52, 211, 153, 0.35);
+
+    --amber: #fbbf24;
+    --amber-soft: rgba(245, 158, 11, 0.14);
+    --amber-border: rgba(251, 191, 36, 0.4);
+
+    --rose: #fb7185;
     --rose-soft: rgba(244, 63, 94, 0.14);
-    --radius: 12px;
-    --radius-sm: 8px;
-    --font: "SF Pro Display", -apple-system, BlinkMacSystemFont, "Heebo", "Segoe UI", Roboto, sans-serif;
-    --mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, monospace;
+    --rose-border: rgba(251, 113, 133, 0.38);
+
+    --bubble-out: linear-gradient(135deg, #4f46e5 0%, #3b82f6 100%);
+    --bubble-out-text: #ffffff;
+    --bubble-in: #1b222e;
+    --bubble-in-text: #f1f5f9;
+
+    --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.28);
+    --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.36);
     --shadow-lg: 0 24px 64px rgba(0, 0, 0, 0.6);
+    --topbar-bg: rgba(21, 27, 36, 0.88);
+    --switch-off: #334155;
   }
 
   * { box-sizing: border-box; }
@@ -44,28 +110,27 @@ export function renderAppHtml(apiToken: string): string {
     font-size: 14px;
     -webkit-font-smoothing: antialiased;
     overflow: hidden;
+    transition: background 0.2s ease, color 0.2s ease;
   }
 
-  /* Custom subtle scrollbars */
   ::-webkit-scrollbar { width: 6px; height: 6px; }
   ::-webkit-scrollbar-track { background: transparent; }
-  ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.1); border-radius: 99px; }
-  ::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.2); }
+  ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 99px; }
 
   .app {
     display: grid;
-    grid-template-rows: 60px 1fr;
+    grid-template-rows: 64px 1fr;
     height: 100vh;
     width: 100vw;
   }
 
   /* ── TOPBAR ─────────────────────────────────────────────── */
   .topbar {
-    background: rgba(17, 17, 20, 0.88);
-    backdrop-filter: blur(16px);
-    -webkit-backdrop-filter: blur(16px);
+    background: var(--topbar-bg);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
     border-bottom: 1px solid var(--border);
-    padding: 0 20px;
+    padding: 0 22px;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -81,22 +146,22 @@ export function renderAppHtml(apiToken: string): string {
   }
 
   .logo {
-    width: 34px;
-    height: 34px;
-    border-radius: 10px;
-    background: linear-gradient(135deg, #6366f1 0%, #8b5cf6 55%, #10b981 100%);
+    width: 38px;
+    height: 38px;
+    border-radius: 12px;
+    background: linear-gradient(135deg, #4f46e5 0%, #3b82f6 55%, #10b981 100%);
     display: flex;
     align-items: center;
     justify-content: center;
     color: #fff;
-    box-shadow: 0 0 0 1px rgba(255,255,255,0.12) inset, 0 4px 16px rgba(99,102,241,0.3);
+    box-shadow: 0 4px 14px rgba(79, 70, 229, 0.28);
     flex-shrink: 0;
   }
 
   .node-meta {
     display: flex;
     flex-direction: column;
-    gap: 1px;
+    gap: 2px;
     min-width: 0;
   }
 
@@ -108,29 +173,29 @@ export function renderAppHtml(apiToken: string): string {
 
   .node-name {
     font-weight: 700;
-    font-size: 14.5px;
-    letter-spacing: -0.01em;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    font-size: 15px;
+    letter-spacing: -0.015em;
   }
 
   .e2ee-chip {
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    font-size: 10.5px;
+    font-size: 11px;
     font-weight: 600;
     color: var(--emerald);
     background: var(--emerald-soft);
-    border: 1px solid rgba(16, 185, 129, 0.25);
-    padding: 1px 7px;
+    border: 1px solid var(--emerald-border);
+    padding: 2px 8px;
     border-radius: 99px;
   }
 
-  .node-npub {
+  .node-npub-btn {
+    background: transparent;
+    border: none;
+    padding: 0;
     font-family: var(--mono);
-    font-size: 11px;
+    font-size: 11.5px;
     color: var(--text-muted);
     cursor: pointer;
     display: inline-flex;
@@ -138,9 +203,8 @@ export function renderAppHtml(apiToken: string): string {
     gap: 5px;
     direction: ltr;
     width: fit-content;
-    transition: color 0.15s;
   }
-  .node-npub:hover { color: var(--text-secondary); }
+  .node-npub-btn:hover { color: var(--accent); background: transparent; border: none; }
 
   .top-actions {
     display: flex;
@@ -153,10 +217,10 @@ export function renderAppHtml(apiToken: string): string {
     font-family: var(--font);
     font-size: 13px;
     font-weight: 600;
-    border-radius: 9px;
-    padding: 7px 13px;
+    border-radius: 10px;
+    padding: 8px 14px;
     border: 1px solid var(--border);
-    background: var(--bg-surface);
+    background: var(--surface);
     color: var(--text);
     cursor: pointer;
     display: inline-flex;
@@ -165,91 +229,100 @@ export function renderAppHtml(apiToken: string): string {
     gap: 7px;
     transition: all 0.15s ease;
     white-space: nowrap;
+    box-shadow: var(--shadow-sm);
   }
   button:hover:not(:disabled) {
-    background: var(--bg-hover);
+    background: var(--surface-hover);
     border-color: var(--border-strong);
   }
   button:active:not(:disabled) { transform: scale(0.98); }
-  button:disabled { opacity: 0.4; cursor: not-allowed; }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
 
   .btn-primary {
     background: var(--accent);
-    border-color: rgba(255,255,255,0.12);
+    border-color: var(--accent);
     color: #fff;
-    box-shadow: 0 2px 10px rgba(99, 102, 241, 0.35);
+    box-shadow: 0 2px 10px rgba(79, 70, 229, 0.28);
   }
   .btn-primary:hover:not(:disabled) {
     background: var(--accent-hover);
-    border-color: rgba(255,255,255,0.2);
+    border-color: var(--accent-hover);
+  }
+
+  .btn-icon {
+    width: 38px;
+    height: 38px;
+    padding: 0;
+    border-radius: 10px;
   }
 
   .btn-ghost {
     background: transparent;
     border-color: transparent;
+    box-shadow: none;
     color: var(--text-secondary);
   }
   .btn-ghost:hover:not(:disabled) {
-    background: var(--bg-surface);
+    background: var(--surface-hover);
+    border-color: transparent;
     color: var(--text);
   }
 
   .btn-emerald {
-    background: var(--emerald);
-    border-color: rgba(255,255,255,0.12);
-    color: #052e16;
+    background: var(--emerald-bright);
+    border-color: var(--emerald-bright);
+    color: #ffffff;
     font-weight: 700;
   }
   .btn-emerald:hover:not(:disabled) {
-    background: #34d399;
-    border-color: #34d399;
+    background: #059669;
+    border-color: #059669;
   }
 
   .btn-danger-soft {
     background: var(--rose-soft);
-    border-color: rgba(244, 63, 94, 0.3);
+    border-color: var(--rose-border);
     color: var(--rose);
+    box-shadow: none;
   }
   .btn-danger-soft:hover:not(:disabled) {
-    background: rgba(244, 63, 94, 0.24);
+    background: var(--rose);
     border-color: var(--rose);
+    color: #fff;
   }
 
-  /* ── MASTER SWITCH PILL ─────────────────────────────────── */
+  /* ── MASTER SWITCH ──────────────────────────────────────── */
   .master-switch {
     display: inline-flex;
     align-items: center;
     gap: 10px;
-    padding: 5px 12px 5px 7px;
+    padding: 6px 13px 6px 8px;
     border-radius: 99px;
     border: 1px solid var(--border);
-    background: var(--bg-surface);
+    background: var(--surface);
     cursor: pointer;
     user-select: none;
+    box-shadow: var(--shadow-sm);
     transition: all 0.2s ease;
   }
   .master-switch.online {
-    border-color: rgba(16, 185, 129, 0.35);
-    background: rgba(16, 185, 129, 0.08);
+    border-color: var(--emerald-border);
+    background: var(--emerald-soft);
   }
   .master-switch.offline {
-    border-color: rgba(244, 63, 94, 0.4);
-    background: rgba(244, 63, 94, 0.1);
+    border-color: var(--rose-border);
+    background: var(--rose-soft);
   }
-  .master-label {
-    font-size: 12.5px;
-    font-weight: 700;
-  }
+  .master-label { font-size: 12.5px; font-weight: 700; }
   .master-switch.online .master-label { color: var(--emerald); }
   .master-switch.offline .master-label { color: var(--rose); }
 
-  /* Reusable iOS-style switch */
   .switch {
     position: relative;
-    width: 36px;
-    height: 20px;
+    width: 38px;
+    height: 22px;
     border-radius: 99px;
-    background: #3f3f46;
+    background: var(--switch-off);
     transition: background 0.2s ease;
     flex-shrink: 0;
   }
@@ -258,30 +331,30 @@ export function renderAppHtml(apiToken: string): string {
     position: absolute;
     top: 2px;
     right: 2px;
-    width: 16px;
-    height: 16px;
+    width: 18px;
+    height: 18px;
     border-radius: 99px;
-    background: #fff;
-    box-shadow: 0 1px 3px rgba(0,0,0,0.4);
+    background: #ffffff;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.28);
     transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
   }
-  .switch.on { background: var(--emerald); }
+  .switch.on { background: var(--emerald-bright); }
   .switch.on::after { transform: translateX(-16px); }
-  .switch.off-red { background: rgba(244, 63, 94, 0.55); }
-  .switch.sm { width: 30px; height: 17px; }
-  .switch.sm::after { width: 13px; height: 13px; }
-  .switch.sm.on::after { transform: translateX(-13px); }
+  .switch.off-red { background: var(--rose); opacity: 0.72; }
+  .switch.sm { width: 32px; height: 18px; }
+  .switch.sm::after { width: 14px; height: 14px; }
+  .switch.sm.on::after { transform: translateX(-14px); }
 
   /* ── MAIN WORKSPACE ─────────────────────────────────────── */
   .main {
     display: grid;
-    grid-template-columns: 332px 1fr;
+    grid-template-columns: 340px 1fr;
     min-height: 0;
   }
 
   /* ── SIDEBAR ────────────────────────────────────────────── */
   .sidebar {
-    background: var(--bg-elevated);
+    background: var(--surface);
     border-left: 1px solid var(--border);
     display: flex;
     flex-direction: column;
@@ -289,10 +362,10 @@ export function renderAppHtml(apiToken: string): string {
   }
 
   .sidebar-top {
-    padding: 14px 14px 10px;
+    padding: 16px 16px 12px;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 12px;
     border-bottom: 1px solid var(--border);
   }
 
@@ -303,10 +376,9 @@ export function renderAppHtml(apiToken: string): string {
   }
 
   .sidebar-title {
-    font-size: 12px;
+    font-size: 13px;
     font-weight: 700;
-    color: var(--text-secondary);
-    letter-spacing: 0.02em;
+    color: var(--text);
   }
 
   .search-wrap {
@@ -316,78 +388,81 @@ export function renderAppHtml(apiToken: string): string {
   }
   .search-wrap svg {
     position: absolute;
-    right: 11px;
+    right: 12px;
     color: var(--text-muted);
     pointer-events: none;
   }
   .search-input {
     width: 100%;
-    background: var(--bg);
+    background: var(--surface-2);
     border: 1px solid var(--border);
-    border-radius: 9px;
-    padding: 8px 34px 8px 12px;
+    border-radius: 11px;
+    padding: 9px 36px 9px 12px;
     color: var(--text);
     font-family: var(--font);
-    font-size: 13px;
+    font-size: 13.5px;
     outline: none;
-    transition: border-color 0.15s;
+    transition: all 0.15s;
   }
-  .search-input:focus { border-color: var(--accent); }
+  .search-input:focus {
+    background: var(--surface);
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
   .search-input::placeholder { color: var(--text-muted); }
 
   .contact-list {
     flex: 1;
     overflow-y: auto;
-    padding: 8px;
+    padding: 10px;
     display: flex;
     flex-direction: column;
     gap: 4px;
   }
 
   .contact-card {
-    padding: 10px 11px;
-    border-radius: 11px;
+    padding: 12px;
+    border-radius: 14px;
     border: 1px solid transparent;
     cursor: pointer;
     display: flex;
     align-items: center;
-    gap: 11px;
-    transition: background 0.15s, border-color 0.15s;
+    gap: 12px;
+    transition: all 0.15s ease;
   }
-  .contact-card:hover { background: var(--bg-surface); }
+  .contact-card:hover { background: var(--surface-hover); }
   .contact-card.active {
-    background: var(--bg-active);
-    border-color: rgba(99, 102, 241, 0.35);
+    background: var(--surface-active);
+    border-color: var(--accent-border);
   }
-  .contact-card.is-blocked { opacity: 0.68; }
+  .contact-card.is-blocked { opacity: 0.62; }
 
   .avatar {
-    width: 42px;
-    height: 42px;
-    border-radius: 13px;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
     display: flex;
     align-items: center;
     justify-content: center;
-    font-weight: 800;
-    font-size: 14px;
+    font-weight: 700;
+    font-size: 14.5px;
     color: #fff;
     position: relative;
     flex-shrink: 0;
-    letter-spacing: 0.02em;
-    box-shadow: 0 2px 8px rgba(0,0,0,0.3);
+    box-shadow: var(--shadow-sm);
   }
-  .avatar.sm { width: 36px; height: 36px; border-radius: 11px; font-size: 12.5px; }
+  .avatar.sm { width: 38px; height: 38px; font-size: 13px; }
 
   .presence {
     position: absolute;
-    bottom: -2px;
-    left: -2px;
+    bottom: 0;
+    left: 0;
     width: 12px;
     height: 12px;
     border-radius: 99px;
-    border: 2.5px solid var(--bg-elevated);
+    border: 2.5px solid var(--surface);
   }
-  .presence.on { background: var(--emerald); }
+  .presence.on { background: var(--emerald-bright); }
   .presence.off { background: var(--rose); }
 
   .contact-info {
@@ -395,19 +470,26 @@ export function renderAppHtml(apiToken: string): string {
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: 4px;
   }
 
   .contact-row-1 {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 8px;
+  }
+
+  .contact-name-group {
+    display: flex;
+    align-items: center;
     gap: 6px;
+    min-width: 0;
   }
 
   .contact-name {
     font-weight: 700;
-    font-size: 13.5px;
+    font-size: 14px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -424,73 +506,66 @@ export function renderAppHtml(apiToken: string): string {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 6px;
+    gap: 8px;
   }
 
   .contact-preview {
-    font-size: 12px;
+    font-size: 12.5px;
     color: var(--text-secondary);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
-  .contact-row-3 {
+  .contact-right-meta {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 6px;
-    margin-top: 2px;
-  }
-
-  .badges {
-    display: flex;
-    align-items: center;
-    gap: 5px;
+    gap: 7px;
+    flex-shrink: 0;
   }
 
   .pill {
-    font-size: 10px;
+    font-size: 10.5px;
     font-weight: 700;
-    padding: 2px 7px;
+    padding: 2px 8px;
     border-radius: 99px;
-    letter-spacing: 0.02em;
     display: inline-flex;
     align-items: center;
     gap: 4px;
+    flex-shrink: 0;
   }
-  .pill-colleague { background: var(--amber-soft); color: var(--amber); }
-  .pill-swarm { background: var(--emerald-soft); color: var(--emerald); }
-  .pill-blocked { background: var(--rose-soft); color: var(--rose); }
-  .pill-unread { background: var(--accent); color: #fff; font-family: var(--mono); }
-  .pill-quarantine { background: var(--amber); color: #18181b; font-weight: 800; }
+  .pill-colleague { background: var(--amber-soft); color: var(--amber); border: 1px solid var(--amber-border); }
+  .pill-swarm { background: var(--emerald-soft); color: var(--emerald); border: 1px solid var(--emerald-border); }
+  .pill-blocked { background: var(--rose-soft); color: var(--rose); border: 1px solid var(--rose-border); }
+  .pill-unread { background: var(--accent); color: #fff; font-family: var(--mono); min-width: 20px; justify-content: center; }
+  .pill-quarantine { background: var(--amber); color: #fff; font-weight: 800; }
 
   .sidebar-footer {
-    padding: 10px 14px;
+    padding: 12px 16px;
     border-top: 1px solid var(--border);
     display: flex;
     align-items: center;
     justify-content: space-between;
-    font-size: 11.5px;
-    color: var(--text-muted);
-    background: rgba(9, 9, 11, 0.45);
+    font-size: 12px;
+    color: var(--text-secondary);
+    background: var(--surface-2);
   }
   .relay-indicator {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 7px;
     cursor: pointer;
-    padding: 4px 8px;
-    border-radius: 7px;
+    padding: 4px 9px;
+    border-radius: 8px;
     transition: background 0.15s;
   }
-  .relay-indicator:hover { background: var(--bg-surface); color: var(--text); }
+  .relay-indicator:hover { background: var(--surface-hover); color: var(--text); }
   .pulse-dot {
-    width: 7px;
-    height: 7px;
+    width: 8px;
+    height: 8px;
     border-radius: 99px;
-    background: var(--emerald);
-    box-shadow: 0 0 8px var(--emerald);
+    background: var(--emerald-bright);
+    box-shadow: 0 0 0 3px var(--emerald-soft);
   }
   .pulse-dot.off { background: var(--rose); box-shadow: none; }
 
@@ -499,18 +574,17 @@ export function renderAppHtml(apiToken: string): string {
     display: flex;
     flex-direction: column;
     min-height: 0;
-    position: relative;
-    background-color: var(--bg);
-    background-image: radial-gradient(rgba(255, 255, 255, 0.045) 1px, transparent 1px);
-    background-size: 22px 22px;
+    background-color: var(--bg-canvas);
+    background-image: radial-gradient(var(--canvas-dot) 1.2px, transparent 1.2px);
+    background-size: 24px 24px;
   }
 
   .offline-strip {
-    background: linear-gradient(90deg, rgba(244,63,94,0.18), rgba(244,63,94,0.1));
-    border-bottom: 1px solid rgba(244, 63, 94, 0.35);
-    color: #fda4af;
-    padding: 9px 18px;
-    font-size: 12.5px;
+    background: var(--rose-soft);
+    border-bottom: 1px solid var(--rose-border);
+    color: var(--rose);
+    padding: 10px 18px;
+    font-size: 13px;
     font-weight: 600;
     display: none;
     align-items: center;
@@ -519,11 +593,11 @@ export function renderAppHtml(apiToken: string): string {
   }
 
   .chat-header {
-    background: rgba(17, 17, 20, 0.86);
+    background: var(--topbar-bg);
     backdrop-filter: blur(14px);
     -webkit-backdrop-filter: blur(14px);
     border-bottom: 1px solid var(--border);
-    padding: 12px 20px;
+    padding: 13px 22px;
     display: none;
     align-items: center;
     justify-content: space-between;
@@ -536,12 +610,11 @@ export function renderAppHtml(apiToken: string): string {
     display: flex;
     align-items: center;
     gap: 12px;
-    min-width: 0;
   }
 
   .chat-peer-name {
     font-weight: 700;
-    font-size: 15px;
+    font-size: 15.5px;
     display: flex;
     align-items: center;
     gap: 8px;
@@ -549,7 +622,7 @@ export function renderAppHtml(apiToken: string): string {
 
   .chat-peer-sub {
     font-family: var(--mono);
-    font-size: 11px;
+    font-size: 11.5px;
     color: var(--text-muted);
     direction: ltr;
     text-align: right;
@@ -566,16 +639,17 @@ export function renderAppHtml(apiToken: string): string {
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    padding: 5px 10px;
+    padding: 6px 12px;
     border-radius: 99px;
-    background: var(--bg-surface);
+    background: var(--surface);
     border: 1px solid var(--border);
-    font-size: 12px;
+    font-size: 12.5px;
     font-weight: 600;
     color: var(--text-secondary);
     cursor: pointer;
     user-select: none;
-    transition: border-color 0.15s, color 0.15s;
+    box-shadow: var(--shadow-sm);
+    transition: all 0.15s;
   }
   .control-pill:hover { border-color: var(--border-strong); color: var(--text); }
 
@@ -583,70 +657,66 @@ export function renderAppHtml(apiToken: string): string {
   .chat-messages {
     flex: 1;
     overflow-y: auto;
-    padding: 22px 24px;
+    padding: 24px 28px;
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 14px;
   }
 
-  /* Empty Dashboard View */
+  /* Welcome Dashboard */
   .welcome-wrap {
     margin: auto;
     width: 100%;
-    max-width: 540px;
-    display: flex;
-    flex-direction: column;
-    gap: 16px;
-    padding: 12px 0;
+    max-width: 560px;
   }
 
-  .welcome-hero {
-    background: linear-gradient(180deg, rgba(24,24,28,0.92), rgba(17,17,20,0.92));
+  .welcome-card {
+    background: var(--surface);
     border: 1px solid var(--border);
-    border-radius: 18px;
-    padding: 26px;
+    border-radius: 22px;
+    padding: 32px 28px;
     text-align: center;
-    box-shadow: var(--shadow-lg);
+    box-shadow: var(--shadow-md);
   }
 
   .welcome-icon {
-    width: 54px;
-    height: 54px;
-    margin: 0 auto 14px;
-    border-radius: 16px;
-    background: linear-gradient(135deg, rgba(99,102,241,0.22), rgba(16,185,129,0.22));
-    border: 1px solid rgba(99,102,241,0.35);
+    width: 58px;
+    height: 58px;
+    margin: 0 auto 16px;
+    border-radius: 18px;
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-border);
     display: flex;
     align-items: center;
     justify-content: center;
-    color: #a5b4fc;
+    color: var(--accent);
   }
 
-  .welcome-hero h2 {
+  .welcome-card h2 {
     margin: 0 0 8px;
-    font-size: 20px;
+    font-size: 21px;
     letter-spacing: -0.02em;
   }
 
-  .welcome-hero p {
+  .welcome-card p {
     margin: 0;
     color: var(--text-secondary);
-    font-size: 13.5px;
-    line-height: 1.6;
+    font-size: 14px;
+    line-height: 1.65;
   }
 
   .welcome-actions {
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 12px;
-    margin-top: 20px;
+    margin-top: 22px;
   }
 
   .action-card {
-    background: var(--bg-surface);
+    background: var(--surface-2);
     border: 1px solid var(--border);
-    border-radius: 14px;
-    padding: 16px;
+    border-radius: 16px;
+    padding: 18px;
     text-align: right;
     cursor: pointer;
     display: flex;
@@ -655,100 +725,114 @@ export function renderAppHtml(apiToken: string): string {
     transition: all 0.18s ease;
   }
   .action-card:hover {
-    background: var(--bg-hover);
+    background: var(--surface);
     border-color: var(--accent);
+    box-shadow: var(--shadow-md);
     transform: translateY(-2px);
   }
-  .action-card-title { font-weight: 700; font-size: 14px; color: var(--text); }
-  .action-card-sub { font-size: 12px; color: var(--text-secondary); line-height: 1.45; }
+  .action-card-icon {
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: 4px;
+  }
+  .action-card-title { font-weight: 700; font-size: 14.5px; color: var(--text); }
+  .action-card-sub { font-size: 12.5px; color: var(--text-secondary); line-height: 1.5; }
 
   .shield-strip {
     display: flex;
     justify-content: center;
     flex-wrap: wrap;
     gap: 8px;
-    margin-top: 16px;
+    margin-top: 20px;
   }
   .shield-tag {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    font-size: 11.5px;
+    font-size: 12px;
+    font-weight: 600;
     color: var(--text-secondary);
-    background: rgba(255,255,255,0.03);
+    background: var(--surface-2);
     border: 1px solid var(--border);
-    padding: 4px 10px;
+    padding: 5px 11px;
     border-radius: 99px;
   }
-  .shield-tag svg { color: var(--emerald); }
+  .shield-tag svg { color: var(--emerald-bright); }
 
   /* Chat Bubbles */
   .msg-row {
     display: flex;
     flex-direction: column;
-    max-width: 76%;
+    max-width: 72%;
   }
   .msg-row.outbound { align-self: flex-start; }
   .msg-row.inbound { align-self: flex-end; }
   .msg-row.quarantined { align-self: center; max-width: 560px; width: 100%; }
 
   .bubble {
-    padding: 11px 15px;
-    border-radius: 16px;
-    border: 1px solid var(--border);
+    padding: 12px 16px;
+    border-radius: 18px;
     display: flex;
     flex-direction: column;
     gap: 6px;
-    position: relative;
-    box-shadow: 0 2px 10px rgba(0,0,0,0.22);
+    box-shadow: var(--shadow-sm);
   }
   .msg-row.outbound .bubble {
-    background: linear-gradient(135deg, #312e81 0%, #3730a3 100%);
-    border-color: rgba(129, 140, 248, 0.35);
-    border-top-right-radius: 4px;
+    background: var(--bubble-out);
+    color: var(--bubble-out-text);
+    border-top-right-radius: 5px;
   }
   .msg-row.inbound .bubble {
-    background: var(--bg-surface);
-    border-color: var(--border);
-    border-top-left-radius: 4px;
+    background: var(--bubble-in);
+    color: var(--bubble-in-text);
+    border: 1px solid var(--border);
+    border-top-left-radius: 5px;
   }
 
   .bubble-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
+    gap: 12px;
     font-size: 11px;
-    color: rgba(255,255,255,0.62);
     font-family: var(--mono);
   }
+  .msg-row.outbound .bubble-header { color: rgba(255, 255, 255, 0.78); }
+  .msg-row.inbound .bubble-header { color: var(--text-muted); }
+
   .type-chip {
     font-size: 10px;
     font-weight: 700;
-    padding: 1px 7px;
+    padding: 2px 7px;
     border-radius: 6px;
-    background: rgba(255,255,255,0.1);
-    color: var(--text);
     letter-spacing: 0.04em;
   }
+  .msg-row.outbound .type-chip { background: rgba(255, 255, 255, 0.18); color: #fff; }
+  .msg-row.inbound .type-chip { background: var(--surface-2); color: var(--text-secondary); border: 1px solid var(--border); }
+
   .bubble-body {
-    font-size: 13.8px;
+    font-size: 14.5px;
     line-height: 1.55;
     white-space: pre-wrap;
     word-break: break-word;
-    color: #fafafa;
   }
 
-  /* Quarantine Security Card */
+  /* Quarantine Approval Card */
   .quarantine-card {
-    background: linear-gradient(180deg, rgba(245, 158, 11, 0.12), rgba(24, 24, 28, 0.96));
-    border: 1px solid rgba(245, 158, 11, 0.45);
-    border-radius: 16px;
-    padding: 15px 17px;
+    background: var(--surface);
+    border: 1.5px solid var(--amber-border);
+    border-radius: 18px;
+    padding: 18px 20px;
     display: flex;
     flex-direction: column;
-    gap: 10px;
-    box-shadow: 0 8px 28px rgba(0,0,0,0.35);
+    gap: 11px;
+    box-shadow: var(--shadow-md);
   }
   .quarantine-head {
     display: flex;
@@ -761,57 +845,57 @@ export function renderAppHtml(apiToken: string): string {
     align-items: center;
     gap: 8px;
     font-weight: 700;
-    font-size: 13px;
+    font-size: 13.5px;
     color: var(--amber);
   }
+  .quarantine-note { font-size: 12.5px; color: var(--text-secondary); }
   .quarantine-payload {
-    background: rgba(9, 9, 11, 0.72);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 11px 13px;
-    font-size: 13.5px;
+    background: var(--amber-soft);
+    border: 1px solid var(--amber-border);
+    border-radius: 12px;
+    padding: 12px 14px;
+    font-size: 14px;
     line-height: 1.5;
+    color: var(--text);
     white-space: pre-wrap;
     word-break: break-word;
   }
-  .quarantine-note {
-    font-size: 12px;
-    color: var(--text-secondary);
-  }
   .quarantine-actions {
     display: flex;
-    gap: 8px;
+    gap: 10px;
     margin-top: 2px;
   }
 
   /* ── FLOATING COMPOSER ──────────────────────────────────── */
   .composer-outer {
-    padding: 10px 20px 14px;
-    background: linear-gradient(180deg, transparent, rgba(9,9,11,0.92) 32%);
+    padding: 12px 24px 16px;
     display: none;
     flex-direction: column;
-    gap: 6px;
+    gap: 7px;
   }
 
   .composer-bar {
-    background: var(--bg-elevated);
+    background: var(--surface);
     border: 1px solid var(--border-strong);
-    border-radius: 15px;
-    padding: 7px 9px;
+    border-radius: 16px;
+    padding: 8px 10px;
     display: flex;
     align-items: center;
     gap: 8px;
-    box-shadow: 0 8px 30px rgba(0, 0, 0, 0.45);
-    transition: border-color 0.15s;
+    box-shadow: var(--shadow-md);
+    transition: all 0.15s;
   }
-  .composer-bar:focus-within { border-color: var(--accent); }
+  .composer-bar:focus-within {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow-md);
+  }
 
   .composer-select {
-    background: var(--bg-surface);
+    background: var(--surface-2);
     color: var(--text);
     border: 1px solid var(--border);
-    border-radius: 9px;
-    padding: 7px 10px;
+    border-radius: 10px;
+    padding: 8px 10px;
     font-family: var(--mono);
     font-size: 11.5px;
     font-weight: 700;
@@ -825,7 +909,7 @@ export function renderAppHtml(apiToken: string): string {
     border: none;
     color: var(--text);
     font-family: var(--font);
-    font-size: 14px;
+    font-size: 14.5px;
     padding: 6px 8px;
     outline: none;
     min-width: 0;
@@ -833,10 +917,10 @@ export function renderAppHtml(apiToken: string): string {
   .composer-input::placeholder { color: var(--text-muted); }
 
   .send-btn {
-    width: 36px;
-    height: 36px;
+    width: 38px;
+    height: 38px;
     padding: 0;
-    border-radius: 10px;
+    border-radius: 11px;
     flex-shrink: 0;
   }
 
@@ -844,8 +928,8 @@ export function renderAppHtml(apiToken: string): string {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 0 6px;
-    font-size: 11px;
+    padding: 0 8px;
+    font-size: 11.5px;
     color: var(--text-muted);
   }
 
@@ -853,7 +937,7 @@ export function renderAppHtml(apiToken: string): string {
   .modal-backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.72);
+    background: rgba(15, 23, 42, 0.45);
     backdrop-filter: blur(8px);
     -webkit-backdrop-filter: blur(8px);
     display: none;
@@ -865,15 +949,17 @@ export function renderAppHtml(apiToken: string): string {
   .modal-backdrop.open { display: flex; }
 
   .modal {
-    background: var(--bg-elevated);
-    border: 1px solid var(--border-strong);
-    border-radius: 18px;
-    padding: 22px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    padding: 24px;
     width: 100%;
-    max-width: 500px;
+    max-width: 520px;
+    max-height: 92vh;
+    overflow-y: auto;
     display: flex;
     flex-direction: column;
-    gap: 15px;
+    gap: 16px;
     box-shadow: var(--shadow-lg);
     animation: modalIn 0.16s ease-out;
   }
@@ -887,7 +973,7 @@ export function renderAppHtml(apiToken: string): string {
     align-items: center;
     justify-content: space-between;
   }
-  .modal-head h3 { margin: 0; font-size: 16.5px; letter-spacing: -0.01em; }
+  .modal-head h3 { margin: 0; font-size: 17px; letter-spacing: -0.015em; }
 
   .field {
     display: flex;
@@ -896,16 +982,20 @@ export function renderAppHtml(apiToken: string): string {
   }
   .field label { font-size: 12.5px; font-weight: 600; color: var(--text-secondary); }
   .field input, .field select {
-    background: var(--bg);
+    background: var(--surface-2);
     border: 1px solid var(--border);
-    border-radius: 10px;
+    border-radius: 11px;
     padding: 10px 12px;
     color: var(--text);
     font-family: var(--font);
     font-size: 13.5px;
     outline: none;
   }
-  .field input:focus, .field select:focus { border-color: var(--accent); }
+  .field input:focus, .field select:focus {
+    background: var(--surface);
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
 
   .trust-grid {
     display: grid;
@@ -913,42 +1003,71 @@ export function renderAppHtml(apiToken: string): string {
     gap: 10px;
   }
   .trust-option {
-    background: var(--bg);
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    padding: 11px 12px;
+    background: var(--surface-2);
+    border: 1.5px solid var(--border);
+    border-radius: 14px;
+    padding: 12px 14px;
     cursor: pointer;
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: 4px;
     transition: all 0.15s;
   }
   .trust-option.selected {
     background: var(--accent-soft);
     border-color: var(--accent);
   }
-  .trust-option-title { font-weight: 700; font-size: 13px; }
-  .trust-option-desc { font-size: 11.5px; color: var(--text-secondary); }
+  .trust-option-title { font-weight: 700; font-size: 13.5px; }
+  .trust-option-desc { font-size: 12px; color: var(--text-secondary); line-height: 1.4; }
 
+  /* QR Code Result Card */
   .invite-result {
-    background: var(--bg);
-    border: 1px solid rgba(16, 185, 129, 0.35);
-    border-radius: 12px;
-    padding: 12px;
+    background: var(--surface-2);
+    border: 1px solid var(--emerald-border);
+    border-radius: 16px;
+    padding: 16px;
     display: none;
     flex-direction: column;
-    gap: 10px;
+    align-items: center;
+    gap: 12px;
+    text-align: center;
+  }
+  .qr-frame {
+    background: #ffffff;
+    padding: 12px;
+    border-radius: 16px;
+    border: 1px solid #e2e8f0;
+    box-shadow: var(--shadow-sm);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .qr-frame svg {
+    display: block;
+    width: 196px;
+    height: 196px;
   }
   .invite-code-text {
+    width: 100%;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 9px 11px;
     font-family: var(--mono);
-    font-size: 11.5px;
+    font-size: 11px;
     color: var(--emerald);
     word-break: break-all;
     direction: ltr;
     text-align: left;
-    max-height: 76px;
+    max-height: 68px;
     overflow-y: auto;
   }
+  .invite-result-actions {
+    display: flex;
+    gap: 8px;
+    width: 100%;
+  }
+  .invite-result-actions button { flex: 1; }
 
   .active-invites-list {
     display: flex;
@@ -962,40 +1081,38 @@ export function renderAppHtml(apiToken: string): string {
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 8px 10px;
-    background: var(--bg-surface);
+    padding: 9px 12px;
+    background: var(--surface-2);
     border: 1px solid var(--border);
-    border-radius: 9px;
-    font-size: 12px;
+    border-radius: 10px;
+    font-size: 12.5px;
   }
 
   .modal-footer {
     display: flex;
     justify-content: flex-end;
     gap: 8px;
-    margin-top: 2px;
   }
 
   /* ── TOAST ──────────────────────────────────────────────── */
   .toast {
     position: fixed;
-    bottom: 22px;
+    bottom: 24px;
     left: 50%;
     transform: translateX(-50%) translateY(12px);
-    background: rgba(24, 24, 28, 0.94);
-    backdrop-filter: blur(12px);
-    border: 1px solid var(--border-strong);
-    color: var(--text);
-    padding: 10px 18px;
+    background: #0f172a;
+    color: #ffffff;
+    padding: 10px 20px;
     border-radius: 99px;
     font-size: 13px;
     font-weight: 600;
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+    box-shadow: 0 12px 32px rgba(15, 23, 42, 0.35);
     opacity: 0;
     pointer-events: none;
     transition: all 0.2s ease;
     z-index: 100;
   }
+  [data-theme="dark"] .toast { background: #f8fafc; color: #0f172a; }
   .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
   @media (max-width: 820px) {
@@ -1012,33 +1129,34 @@ export function renderAppHtml(apiToken: string): string {
   <header class="topbar">
     <div class="brand">
       <div class="logo">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="3"/><circle cx="5" cy="19" r="3"/><circle cx="19" cy="19" r="3"/><line x1="10.4" y1="7.5" x2="6.6" y2="16.5"/><line x1="13.6" y1="7.5" x2="17.4" y2="16.5"/><line x1="8" y1="19" x2="16" y2="19"/></svg>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="3"/><circle cx="5" cy="19" r="3"/><circle cx="19" cy="19" r="3"/><line x1="10.4" y1="7.5" x2="6.6" y2="16.5"/><line x1="13.6" y1="7.5" x2="17.4" y2="16.5"/><line x1="8" y1="19" x2="16" y2="19"/></svg>
       </div>
       <div class="node-meta">
         <div class="node-name-row">
           <span class="node-name" id="myName">AgentMesh</span>
           <span class="e2ee-chip">
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-            NIP-44 E2EE
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            מוצפן NIP-44
           </span>
         </div>
-        <div class="node-npub" id="myNpub" title="לחץ להעתקת ה-npub שלך">
+        <button class="node-npub-btn" id="btnMyQr" title="הצג QR והעתק את ה-npub שלי">
           <span id="myNpubText">טוען...</span>
-          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-        </div>
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM18 18h3v3h-3zM14 19h2v2h-2z"/></svg>
+        </button>
       </div>
     </div>
 
     <div class="top-actions">
       <button class="btn-primary" id="btnNewInvite">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
-        צור קישור הזמנה
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM18 18h3v3h-3z"/></svg>
+        קישור הזמנה + QR
       </button>
       <button id="btnJoinInvite">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" y1="8" x2="19" y2="14"/><line x1="22" y1="11" x2="16" y2="11"/></svg>
-        התחבר מקישור
+        התחבר
       </button>
-      <div class="master-switch online" id="masterSwitch" role="switch" aria-checked="true" title="הפעלה/כיבוי של כל חיבורי הצומת">
+      <button class="btn-icon" id="btnTheme" title="החלף מצב בהיר / כהה"></button>
+      <div class="master-switch online" id="masterSwitch" role="switch" aria-checked="true" title="הפעלה או ניתוק של כל החיבורים">
         <div class="switch on" id="masterSwitchKnob"></div>
         <span class="master-label" id="masterLabel">מחובר</span>
       </div>
@@ -1051,30 +1169,30 @@ export function renderAppHtml(apiToken: string): string {
     <aside class="sidebar">
       <div class="sidebar-top">
         <div class="sidebar-title-row">
-          <span class="sidebar-title">חיבורים פעילים (<span id="contactCount">0</span>)</span>
+          <span class="sidebar-title">שיחות וחיבורים (<span id="contactCount">0</span>)</span>
           <span id="pendingGlobalPill" class="pill pill-quarantine" style="display:none;"></span>
         </div>
         <div class="search-wrap">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-          <input id="searchInput" class="search-input" type="text" placeholder="חפש איש קשר או npub..." />
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input id="searchInput" class="search-input" type="text" placeholder="חיפוש איש קשר..." />
         </div>
       </div>
 
       <div class="contact-list" id="contactList"></div>
 
       <div class="sidebar-footer">
-        <div class="relay-indicator" id="relayIndicator" title="סטטוס שרתי Nostr">
+        <div class="relay-indicator" id="relayIndicator" title="לחץ לפרטי שרתי Nostr">
           <span class="pulse-dot" id="relayDot"></span>
           <span id="relaySummary">0/0 relays</span>
         </div>
-        <span style="font-family:var(--mono);font-size:10.5px;">DLP · Allowlist</span>
+        <span style="font-family:var(--mono);font-size:11px;color:var(--text-muted);">Allowlist · DLP</span>
       </div>
     </aside>
 
     <!-- CHAT AREA -->
     <section class="chat-pane">
       <div class="offline-strip" id="offlineStrip">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="1" y1="1" x2="23" y2="23"/><path d="M16.72 11.06A10.94 10.94 0 0 1 19 12.55"/><path d="M5 12.55a10.94 10.94 0 0 1 5.17-2.39"/><path d="M10.71 5.05A16 16 0 0 1 22.58 9"/><path d="M1.42 9a15.91 15.91 0 0 1 4.7-2.88"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="1" y1="1" x2="23" y2="23"/><path d="M16.72 11.06A10.94 10.94 0 0 1 19 12.55"/><path d="M5 12.55a10.94 10.94 0 0 1 5.17-2.39"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
         הצומת במצב מנותק (OFFLINE) — אף הודעה לא נכנסת או יוצאת (כולל מ-Claude / Cursor)
       </div>
 
@@ -1091,16 +1209,16 @@ export function renderAppHtml(apiToken: string): string {
         </div>
 
         <div class="chat-controls">
-          <div class="control-pill" id="pillPeerConn" title="נתק או חבר מחדש את הקשר הזה במיידי">
+          <div class="control-pill" id="pillPeerConn" title="נתק או פתח מחדש את החיבור עם איש קשר זה">
             <div class="switch sm on" id="knobPeerConn"></div>
             <span id="labelPeerConn">מחובר</span>
           </div>
-          <div class="control-pill" id="pillPeerApproval" title="כשהמתג דלוק, כל הודעה מאיש הקשר הזה נכנסת להסגר עד שתאשר">
+          <div class="control-pill" id="pillPeerApproval" title="כשהמתג דלוק, כל הודעה תיכנס להסגר עד שתאשר">
             <div class="switch sm" id="knobPeerApproval"></div>
             <span>אשר כל הודעה</span>
           </div>
-          <button class="btn-ghost btn-danger-soft" id="btnRemovePeer" title="הסר איש קשר">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
+          <button class="btn-icon btn-danger-soft" id="btnRemovePeer" title="הסר איש קשר">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
           </button>
         </div>
       </div>
@@ -1115,13 +1233,13 @@ export function renderAppHtml(apiToken: string): string {
             <option value="STATUS">STATUS</option>
             <option value="TASK">TASK</option>
           </select>
-          <input class="composer-input" id="msgInput" type="text" placeholder="כתוב הודעה מוצפנת..." autocomplete="off" />
+          <input class="composer-input" id="msgInput" type="text" placeholder="כתוב הודעה..." autocomplete="off" />
           <button type="submit" class="btn-primary send-btn" id="btnSend" title="שלח">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
           </button>
         </form>
         <div class="composer-hint">
-          <span>🔒 הצפנת קצה-לקצה NIP-44 · הגנת DLP פעילה נגד דליפת מפתחות</span>
+          <span>🔒 הצפנת קצה-לקצה NIP-44 · הגנת DLP חוסמת דליפת סודות ומפתחות</span>
           <span id="composerPeerStatus"></span>
         </div>
       </div>
@@ -1129,12 +1247,12 @@ export function renderAppHtml(apiToken: string): string {
   </div>
 </div>
 
-<!-- CREATE INVITE MODAL -->
+<!-- CREATE INVITE + QR MODAL -->
 <div class="modal-backdrop" id="inviteModal">
   <div class="modal">
     <div class="modal-head">
-      <h3>צור קישור הזמנה חד-פעמי</h3>
-      <button class="btn-ghost" id="btnCloseInviteX" style="padding:5px;">✕</button>
+      <h3>קישור הזמנה ו-QR חד-פעמי</h3>
+      <button class="btn-ghost btn-icon" id="btnCloseInviteX">✕</button>
     </div>
 
     <div class="field">
@@ -1142,7 +1260,7 @@ export function renderAppHtml(apiToken: string): string {
       <div class="trust-grid">
         <div class="trust-option selected" data-trust="COLLEAGUE">
           <span class="trust-option-title" style="color:var(--amber);">עמית (COLLEAGUE)</span>
-          <span class="trust-option-desc">שאלות עוברות ממוסגרות. כל TASK נכנס להסגר עד אישור שלך.</span>
+          <span class="trust-option-desc">שאלות עוברות ממוסגרות. משימות TASK בהסגר עד אישור שלך.</span>
         </div>
         <div class="trust-option" data-trust="TRUSTED_SWARM">
           <span class="trust-option-title" style="color:var(--emerald);">המחשבים שלי (SWARM)</span>
@@ -1153,7 +1271,7 @@ export function renderAppHtml(apiToken: string): string {
 
     <div style="display:grid;grid-template-columns:1fr 130px;gap:10px;">
       <div class="field">
-        <label>תווית לזיהוי (אופציונלי)</label>
+        <label>תווית (למי ההזמנה?)</label>
         <input id="invLabel" type="text" placeholder="למשל: דני - פרונטאנד" />
       </div>
       <div class="field">
@@ -1166,22 +1284,26 @@ export function renderAppHtml(apiToken: string): string {
       </div>
     </div>
 
-    <label class="control-pill" style="border-radius:11px;padding:9px 12px;justify-content:space-between;">
-      <span style="color:var(--text);font-size:12.5px;">הכנס להסגר את <b>כל</b> ההודעות ממנו (גם שאלות)</span>
+    <label class="control-pill" style="border-radius:12px;padding:10px 14px;justify-content:space-between;">
+      <span style="color:var(--text);font-size:13px;">הכנס להסגר את <b>כל</b> ההודעות ממנו (גם שאלות)</span>
       <input id="invReqApproval" type="checkbox" style="display:none;" />
       <div class="switch sm" id="invReqApprovalKnob"></div>
     </label>
 
-    <button class="btn-primary" id="btnGenerateInvite" style="padding:10px;">צור קישור חד-פעמי</button>
+    <button class="btn-primary" id="btnGenerateInvite" style="padding:11px;">צור קישור + QR חד-פעמי</button>
 
     <div class="invite-result" id="generatedInviteWrap">
-      <div style="font-size:12px;font-weight:700;color:var(--emerald);">הקישור מוכן — שלח אותו לחבר (חד-פעמי):</div>
+      <div style="font-size:13px;font-weight:700;color:var(--emerald);">סרוק את ה-QR או שלח את הקישור החד-פעמי:</div>
+      <div class="qr-frame" id="generatedQrFrame"></div>
       <div class="invite-code-text" id="generatedInviteText"></div>
-      <button class="btn-emerald" id="btnCopyInvite">העתק קישור לשליחה</button>
+      <div class="invite-result-actions">
+        <button class="btn-emerald" id="btnCopyInvite">העתק קישור</button>
+        <button id="btnDownloadQr">הורד QR</button>
+      </div>
     </div>
 
     <div id="activeInvitesSection" style="display:none;flex-direction:column;gap:7px;">
-      <div style="font-size:12px;font-weight:700;color:var(--text-secondary);">קישורים פעילים שמחכים לחיבור:</div>
+      <div style="font-size:12px;font-weight:700;color:var(--text-secondary);">קישורים פעילים שממתינים לחיבור:</div>
       <div class="active-invites-list" id="activeInvitesWrap"></div>
     </div>
 
@@ -1191,15 +1313,30 @@ export function renderAppHtml(apiToken: string): string {
   </div>
 </div>
 
+<!-- MY IDENTITY QR MODAL -->
+<div class="modal-backdrop" id="myQrModal">
+  <div class="modal" style="max-width:400px;text-align:center;">
+    <div class="modal-head">
+      <h3>הזהות שלי (npub + QR)</h3>
+      <button class="btn-ghost btn-icon" id="btnCloseMyQr">✕</button>
+    </div>
+    <div style="display:flex;flex-direction:column;align-items:center;gap:12px;">
+      <div class="qr-frame" id="myQrFrame"></div>
+      <div class="invite-code-text" id="myQrNpubFull" style="color:var(--text);"></div>
+      <button class="btn-primary" id="btnCopyMyNpub" style="width:100%;">העתק npub</button>
+    </div>
+  </div>
+</div>
+
 <!-- JOIN INVITE MODAL -->
 <div class="modal-backdrop" id="joinModal">
   <div class="modal">
     <div class="modal-head">
       <h3>התחבר באמצעות קישור הזמנה</h3>
-      <button class="btn-ghost" id="btnCloseJoinX" style="padding:5px;">✕</button>
+      <button class="btn-ghost btn-icon" id="btnCloseJoinX">✕</button>
     </div>
     <div class="field">
-      <label>הדבק את הקישור שקיבלת מחבר</label>
+      <label>הדבק קישור שקיבלת מחבר (<code>agentmesh://pair/...</code>)</label>
       <input id="joinLinkInput" type="text" dir="ltr" placeholder="agentmesh://pair/..." />
     </div>
     <div id="joinError" style="color:var(--rose);font-size:12.5px;display:none;"></div>
@@ -1215,7 +1352,7 @@ export function renderAppHtml(apiToken: string): string {
   <div class="modal" style="max-width:420px;">
     <div class="modal-head">
       <h3>שרתי Nostr Relays</h3>
-      <button class="btn-ghost" id="btnCloseRelays" style="padding:5px;">✕</button>
+      <button class="btn-ghost btn-icon" id="btnCloseRelays">✕</button>
     </div>
     <div id="relaysList" style="display:flex;flex-direction:column;gap:8px;"></div>
   </div>
@@ -1229,14 +1366,37 @@ let state = null;
 let selectedNpub = null;
 let selectedInviteTrust = "COLLEAGUE";
 let searchQuery = "";
+let lastQrSvg = "";
+
+const SUN_ICON = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
+const MOON_ICON = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
+
+function applyTheme(theme) {
+  document.documentElement.setAttribute("data-theme", theme);
+  try { localStorage.setItem("agentmesh-theme", theme); } catch {}
+  const btn = document.getElementById("btnTheme");
+  btn.innerHTML = theme === "dark" ? SUN_ICON : MOON_ICON;
+  btn.title = theme === "dark" ? "עבור למצב בהיר (Light Mode)" : "עבור למצב כהה (Dark Mode)";
+}
+
+(function initTheme() {
+  let saved = "light";
+  try { saved = localStorage.getItem("agentmesh-theme") || "light"; } catch {}
+  applyTheme(saved === "dark" ? "dark" : "light");
+})();
+
+document.getElementById("btnTheme").addEventListener("click", () => {
+  const cur = document.documentElement.getAttribute("data-theme");
+  applyTheme(cur === "dark" ? "light" : "dark");
+});
 
 const AVATAR_GRADIENTS = [
-  "linear-gradient(135deg, #6366f1, #8b5cf6)",
-  "linear-gradient(135deg, #0ea5e9, #2563eb)",
-  "linear-gradient(135deg, #10b981, #059669)",
-  "linear-gradient(135deg, #f59e0b, #ea580c)",
-  "linear-gradient(135deg, #ec4899, #be185d)",
-  "linear-gradient(135deg, #14b8a6, #0d9488)",
+  "linear-gradient(135deg, #4f46e5, #6366f1)",
+  "linear-gradient(135deg, #0284c7, #3b82f6)",
+  "linear-gradient(135deg, #059669, #10b981)",
+  "linear-gradient(135deg, #d97706, #f59e0b)",
+  "linear-gradient(135deg, #db2777, #ec4899)",
+  "linear-gradient(135deg, #0d9488, #14b8a6)",
 ];
 
 function avatarGradient(str) {
@@ -1247,7 +1407,7 @@ function avatarGradient(str) {
 
 function initials(name) {
   const clean = String(name || "?").trim();
-  const parts = clean.split(/[\\s_-]+/).filter(Boolean);
+  const parts = clean.split(/[\\s_-]+/).filter((p) => /[A-Za-z0-9\\u0590-\\u05FF]/.test(p));
   if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
   return clean.slice(0, 2).toUpperCase();
 }
@@ -1313,10 +1473,8 @@ async function refreshState() {
 function renderTopbar() {
   document.getElementById("myName").textContent = state.node.name;
   document.getElementById("myNpubText").textContent = shortNpub(state.node.npub);
-  document.getElementById("myNpub").onclick = async () => {
-    await navigator.clipboard.writeText(state.node.npub);
-    showToast("ה-npub שלך הועתק ללוח");
-  };
+  document.getElementById("myQrFrame").innerHTML = state.node.npubQrSvg || "";
+  document.getElementById("myQrNpubFull").textContent = state.node.npub;
 
   const sw = document.getElementById("masterSwitch");
   const knob = document.getElementById("masterSwitchKnob");
@@ -1360,8 +1518,8 @@ function renderSidebar() {
 
   if (!filtered.length) {
     list.innerHTML =
-      '<div style="padding:28px 16px;text-align:center;color:var(--text-muted);font-size:13px;line-height:1.6;">' +
-      (state.contacts.length ? "לא נמצאו תוצאות לחיפוש." : "עדיין אין חיבורים.<br/>צור קישור הזמנה או הדבק קישור מחבר.") +
+      '<div style="padding:32px 16px;text-align:center;color:var(--text-muted);font-size:13.5px;line-height:1.6;">' +
+      (state.contacts.length ? "לא נמצאו תוצאות." : "אין עדיין חיבורים.<br/>צור קישור הזמנה + QR כדי להתחיל.") +
       "</div>";
     return;
   }
@@ -1369,15 +1527,12 @@ function renderSidebar() {
   list.innerHTML = filtered.map((c) => {
     const isActive = c.npub === selectedNpub;
     const isBlocked = c.blocked === true;
-    const trustPill = c.trust === "TRUSTED_SWARM"
+    const trustTag = c.trust === "TRUSTED_SWARM"
       ? '<span class="pill pill-swarm">SWARM</span>'
       : '<span class="pill pill-colleague">עמית</span>';
-    const qBadge = c.quarantinedCount > 0
+    const badge = c.quarantinedCount > 0
       ? '<span class="pill pill-quarantine">' + c.quarantinedCount + ' לאישור</span>'
-      : "";
-    const uBadge = c.unreadCount > 0
-      ? '<span class="pill pill-unread">' + c.unreadCount + "</span>"
-      : "";
+      : (c.unreadCount > 0 ? '<span class="pill pill-unread">' + c.unreadCount + '</span>' : "");
 
     return '<div class="contact-card ' + (isActive ? "active " : "") + (isBlocked ? "is-blocked" : "") + '" data-select="' + escapeHtml(c.npub) + '">' +
       '<div class="avatar" style="background:' + avatarGradient(c.npub) + '">' +
@@ -1386,16 +1541,18 @@ function renderSidebar() {
       '</div>' +
       '<div class="contact-info">' +
         '<div class="contact-row-1">' +
-          '<span class="contact-name">' + escapeHtml(c.name) + '</span>' +
+          '<div class="contact-name-group">' +
+            '<span class="contact-name">' + escapeHtml(c.name) + '</span>' +
+            trustTag +
+          '</div>' +
           '<span class="contact-time">' + fmtTime(c.lastMessageAt) + '</span>' +
         '</div>' +
         '<div class="contact-row-2">' +
-          '<span class="contact-preview">' + escapeHtml(isBlocked ? "החיבור מנותק" : (c.lastPayload || shortNpub(c.npub))) + '</span>' +
-          uBadge +
-        '</div>' +
-        '<div class="contact-row-3">' +
-          '<div class="badges">' + trustPill + qBadge + '</div>' +
-          '<div class="switch sm ' + (isBlocked ? "off-red" : "on") + '" data-toggle="' + escapeHtml(c.npub) + '" title="' + (isBlocked ? "לחץ לחיבור מחדש" : "לחץ לניתוק מהיר") + '"></div>' +
+          '<span class="contact-preview">' + escapeHtml(isBlocked ? "החיבור מושהה" : (c.lastPayload || shortNpub(c.npub))) + '</span>' +
+          '<div class="contact-right-meta">' +
+            badge +
+            '<div class="switch sm ' + (isBlocked ? "off-red" : "on") + '" data-toggle="' + escapeHtml(c.npub) + '" title="' + (isBlocked ? "פתח חיבור" : "נתק חיבור") + '"></div>' +
+          '</div>' +
         '</div>' +
       '</div>' +
     '</div>';
@@ -1426,7 +1583,7 @@ async function togglePeerBlocked(contact) {
     method: "PATCH",
     body: JSON.stringify({ blocked: nextBlocked }),
   });
-  showToast(nextBlocked ? ("החיבור עם " + contact.name + " נותק במיידי") : ("החיבור עם " + contact.name + " נפתח מחדש"));
+  showToast(nextBlocked ? ("החיבור עם " + contact.name + " נותק") : ("החיבור עם " + contact.name + " נפתח מחדש"));
   await refreshState();
 }
 
@@ -1435,26 +1592,28 @@ function renderWelcome() {
   document.getElementById("composerOuter").style.display = "none";
   document.getElementById("chatMessages").innerHTML =
     '<div class="welcome-wrap">' +
-      '<div class="welcome-hero">' +
+      '<div class="welcome-card">' +
         '<div class="welcome-icon">' +
-          '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>' +
+          '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>' +
         '</div>' +
-        '<h2>AgentMesh — תקשורת מאובטחת בין סוכני AI</h2>' +
-        '<p>שלח קישור הזמנה חד-פעמי כדי לחבר סוכן של חבר או מחשב נוסף שלך. תוכל לפתוח, להשעות או לנתק כל חיבור בלחיצה אחת.</p>' +
+        '<h2>AgentMesh — רשת ההודעות לסוכני AI</h2>' +
+        '<p>שלח קישור או QR חד-פעמי כדי לחבר סוכן של חבר או מחשב נוסף שלך. תוכל לפתוח ולסגור כל חיבור בלחיצה אחת.</p>' +
         '<div class="welcome-actions">' +
           '<div class="action-card" id="welcomeCreate">' +
-            '<div class="action-card-title">🔗 צור קישור הזמנה</div>' +
-            '<div class="action-card-sub">ייצר קישור חד-פעמי עם תוקף לשליחה בוואטסאפ או טלגרם</div>' +
+            '<div class="action-card-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM18 18h3v3h-3z"/></svg></div>' +
+            '<div class="action-card-title">צור קישור הזמנה + QR</div>' +
+            '<div class="action-card-sub">ייצר קישור ו-QR חד-פעמיים לשליחה מהירה לחבר</div>' +
           '</div>' +
           '<div class="action-card" id="welcomeJoin">' +
-            '<div class="action-card-title">🤝 התחבר מקישור</div>' +
-            '<div class="action-card-sub">הדבק קישור שקיבלת מחבר כדי לפתוח ערוץ מוצפן</div>' +
+            '<div class="action-card-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" y1="8" x2="19" y2="14"/><line x1="22" y1="11" x2="16" y2="11"/></svg></div>' +
+            '<div class="action-card-title">התחבר מקישור</div>' +
+            '<div class="action-card-sub">הדבק קישור שקיבלת ופתח ערוץ מוצפן מקצה לקצה</div>' +
           '</div>' +
         '</div>' +
         '<div class="shield-strip">' +
-          '<span class="shield-tag"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>Allowlist קשיח</span>' +
-          '<span class="shield-tag"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>הסגר למשימות TASK</span>' +
-          '<span class="shield-tag"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>חסימת דליפת סודות DLP</span>' +
+          '<span class="shield-tag"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>Allowlist קשיח</span>' +
+          '<span class="shield-tag"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>הסגר למשימות TASK</span>' +
+          '<span class="shield-tag"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>חסימת דליפת סודות DLP</span>' +
         '</div>' +
       '</div>' +
     '</div>';
@@ -1495,7 +1654,7 @@ async function loadMessages(npub) {
       method: "PATCH",
       body: JSON.stringify({ requireApproval: !contact.requireApproval }),
     });
-    showToast(!contact.requireApproval ? "מעכשיו כל הודעה ממנו תעבור אישור שלך" : "חזרה למדיניות רגילה");
+    showToast(!contact.requireApproval ? "כל הודעה ממנו תעבור אישור שלך" : "חזרה למדיניות רגילה");
     await refreshState();
   };
 
@@ -1524,9 +1683,9 @@ async function loadMessages(npub) {
   if (!data.messages.length) {
     container.innerHTML =
       '<div class="welcome-wrap" style="max-width:420px;">' +
-        '<div class="welcome-hero" style="padding:22px;">' +
+        '<div class="welcome-card" style="padding:26px;">' +
           '<h2 style="font-size:17px;">ערוץ מוצפן מוכן מול ' + escapeHtml(contact.name) + '</h2>' +
-          '<p>אין עדיין הודעות. כתוב הודעה ראשונה למטה או תן ל-Claude / Cursor לתקשר דרך MCP.</p>' +
+          '<p>כתוב הודעה ראשונה למטה או תן ל-Claude / Cursor לתקשר דרך MCP.</p>' +
         '</div>' +
       '</div>';
     return;
@@ -1538,7 +1697,7 @@ async function loadMessages(npub) {
         '<div class="quarantine-card">' +
           '<div class="quarantine-head">' +
             '<div class="quarantine-title">' +
-              '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>' +
+              '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>' +
               'בקשה בהסגר — ממתינה לאישור שלך (' + escapeHtml(m.type) + ')' +
             '</div>' +
             '<span style="font-family:var(--mono);font-size:11px;color:var(--text-muted);">' + fmtTime(m.timestamp) + '</span>' +
@@ -1575,7 +1734,7 @@ async function loadMessages(npub) {
   container.querySelectorAll("[data-reject]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       await api("/api/quarantine/" + encodeURIComponent(btn.getAttribute("data-reject")) + "/reject", { method: "POST" });
-      showToast("ההודעה נדחתה ולעולם לא תיחשף ל-AI.");
+      showToast("ההודעה נדחתה לצמיתות.");
       await refreshState();
     });
   });
@@ -1595,7 +1754,7 @@ function renderActiveInvites() {
     const minsLeft = Math.max(1, Math.round((inv.expiresAt - Date.now()) / 60000));
     return '<div class="invite-item">' +
       '<span><b>' + escapeHtml(inv.label || inv.code.slice(0, 8)) + '</b> · ' + inv.defaultTrust + ' · עוד ' + minsLeft + ' דק׳</span>' +
-      '<button class="btn-danger-soft" style="padding:3px 9px;font-size:11px;" data-revoke="' + escapeHtml(inv.code) + '">בטל</button>' +
+      '<button class="btn-danger-soft" style="padding:4px 10px;font-size:11.5px;" data-revoke="' + escapeHtml(inv.code) + '">בטל</button>' +
     '</div>';
   }).join("");
 
@@ -1618,10 +1777,11 @@ function renderRelaysList() {
   ).join("");
 }
 
-// ── MODAL HELPERS & EVENTS ────────────────────────────────
+// ── MODALS & EVENTS ───────────────────────────────────────
 const inviteModal = document.getElementById("inviteModal");
 const joinModal = document.getElementById("joinModal");
 const relaysModal = document.getElementById("relaysModal");
+const myQrModal = document.getElementById("myQrModal");
 
 function openInviteModal() {
   document.getElementById("generatedInviteWrap").style.display = "none";
@@ -1636,6 +1796,13 @@ function openJoinModal() {
 
 document.getElementById("btnNewInvite").onclick = openInviteModal;
 document.getElementById("btnJoinInvite").onclick = openJoinModal;
+document.getElementById("btnMyQr").onclick = () => myQrModal.classList.add("open");
+document.getElementById("btnCloseMyQr").onclick = () => myQrModal.classList.remove("open");
+document.getElementById("btnCopyMyNpub").onclick = async () => {
+  await navigator.clipboard.writeText(state.node.npub);
+  showToast("ה-npub שלך הועתק ללוח!");
+};
+
 document.getElementById("btnCloseInvite").onclick = () => inviteModal.classList.remove("open");
 document.getElementById("btnCloseInviteX").onclick = () => inviteModal.classList.remove("open");
 document.getElementById("btnCloseJoin").onclick = () => joinModal.classList.remove("open");
@@ -1643,7 +1810,7 @@ document.getElementById("btnCloseJoinX").onclick = () => joinModal.classList.rem
 document.getElementById("relayIndicator").onclick = () => relaysModal.classList.add("open");
 document.getElementById("btnCloseRelays").onclick = () => relaysModal.classList.remove("open");
 
-[inviteModal, joinModal, relaysModal].forEach((m) => {
+[inviteModal, joinModal, relaysModal, myQrModal].forEach((m) => {
   m.addEventListener("click", (e) => {
     if (e.target === m) m.classList.remove("open");
   });
@@ -1684,6 +1851,8 @@ document.getElementById("btnGenerateInvite").addEventListener("click", async () 
         requireApproval: document.getElementById("invReqApproval").checked,
       }),
     });
+    lastQrSvg = res.qrSvg || "";
+    document.getElementById("generatedQrFrame").innerHTML = lastQrSvg;
     document.getElementById("generatedInviteText").textContent = res.link;
     document.getElementById("generatedInviteWrap").style.display = "flex";
     await refreshState();
@@ -1696,6 +1865,18 @@ document.getElementById("btnCopyInvite").addEventListener("click", async () => {
   const link = document.getElementById("generatedInviteText").textContent;
   await navigator.clipboard.writeText(link);
   showToast("הקישור הועתק! שלח אותו לחבר.");
+});
+
+document.getElementById("btnDownloadQr").addEventListener("click", () => {
+  if (!lastQrSvg) return;
+  const blob = new Blob([lastQrSvg], { type: "image/svg+xml;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "agentmesh-invite-qr.svg";
+  a.click();
+  URL.revokeObjectURL(url);
+  showToast("קובץ ה-QR ירד למחשב");
 });
 
 document.getElementById("btnConfirmJoin").addEventListener("click", async () => {

@@ -646,6 +646,7 @@ describe("agentmesh MVP", () => {
       assert.equal(invRes.status, 201);
       const link = String(invRes.body.link);
       assert.ok(link.startsWith("agentmesh://pair/"));
+      assert.ok(String(invRes.body.qrSvg).includes("<svg"));
 
       await new Promise((r) => setTimeout(r, 100));
 
