@@ -130,10 +130,10 @@ export const BOARD_STYLES = `
   .task-owner { display: inline-flex; align-items: center; gap: 8px; color: var(--text); font-weight: 500; }
   .task-time { margin-inline-start: auto; font-size: 12px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
   .task-result { width: 100%; background: var(--emerald-soft); border-radius: 6px; padding: 8px 12px; font-size: 13px; line-height: 1.55; }
-  .task-from { flex: 1; min-width: 0; }
+  .task-from { flex: 1 1 136px; min-width: 0; }
   .task-foot .pill-tag { flex-shrink: 1; max-width: 40%; }
   .task-foot button { flex-shrink: 0; }
-  .task-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--text-muted); }
+  .task-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--text-muted); }
   .done-form { display: flex; flex-direction: column; gap: 8px; }
   .done-form-actions { display: flex; gap: 8px; }
 
