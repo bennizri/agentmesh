@@ -43,6 +43,7 @@ import {
   PeerRateLimiter,
   scanForSecrets,
 } from "./security.js";
+import { maskRelayUrl } from "./relay-validate.js";
 import {
   MessageStore,
   type StoredMessage,
@@ -385,7 +386,7 @@ export class NostrClient {
 
     if (publishedRelays.length === 0) {
       const details = failedRelays
-        .map((f) => `${f.relay}: ${f.error}`)
+        .map((f) => `${maskRelayUrl(f.relay)}: ${f.error}`)
         .join("; ");
       throw new Error(`Failed to publish message to any relay (${details})`);
     }
@@ -467,7 +468,7 @@ export class NostrClient {
           payload: params.payload,
           threadId,
           hopsOverride: 0,
-          maxHops: params.maxHops,
+          maxHops: params.maxHops ?? 12,
           publishTimeoutMs: params.publishTimeoutMs,
         });
         return { peer, res };
@@ -533,13 +534,7 @@ export class NostrClient {
     }
 
     const recipients = Array.from(
-      new Set([
-        attempt.task.creatorNpub,
-        ...attempt.task.participants,
-        ...config.contacts
-          .filter((c) => !c.blocked && c.trust === "TRUSTED_SWARM")
-          .map((c) => c.npub),
-      ])
+      new Set([attempt.task.creatorNpub, ...attempt.task.participants])
     ).filter((npub) => {
       if (npub === this.keypair.npub) return false;
       const contact = findContactByNpub(npub, config);
@@ -563,6 +558,16 @@ export class NostrClient {
         notifiedPeers.push(npub);
       })
     );
+
+    if (recipients.length > 0 && notifiedPeers.length === 0) {
+      this.store.revertTaskClaim(threadId, this.keypair.npub);
+      return {
+        claimed: false,
+        reason: "Failed to publish CLAIMED to any peer; local claim reverted.",
+        task: this.store.getTask(threadId),
+        notifiedPeers: [],
+      };
+    }
 
     return {
       claimed: true,
@@ -596,6 +601,13 @@ export class NostrClient {
       const contact = findContactByNpub(npub, config);
       return !contact?.blocked;
     });
+
+    if (recipients.length === 0) {
+      return {
+        task: this.store.markTaskDoneLocally(threadId, this.keypair.npub, result),
+        notifiedPeers: [],
+      };
+    }
 
     const { hops } = this.store.getNextHopsForThread(threadId);
     const notifiedPeers: string[] = [];
@@ -654,6 +666,7 @@ export class NostrClient {
       npub: invite.npub,
       trust: "COLLEAGUE",
       tags: invite.tags,
+      matchByName: false,
       homeDir: this.homeDir,
     });
     this.refreshConfig();
@@ -677,7 +690,7 @@ export class NostrClient {
 
     if (publishedRelays.length === 0) {
       const details = failedRelays
-        .map((f) => `${f.relay}: ${f.error}`)
+        .map((f) => `${maskRelayUrl(f.relay)}: ${f.error}`)
         .join("; ");
       throw new Error(`Failed to send pairing request to any relay (${details})`);
     }
@@ -868,10 +881,25 @@ export class NostrClient {
   getRelayStatus(): Array<{ url: string; connected: boolean }> {
     const config = this.refreshConfig();
     const statusMap = this.pool.listConnectionStatus();
+    const normalizedStatus = new Map<string, boolean>();
+    for (const [key, val] of statusMap.entries()) {
+      normalizedStatus.set(key, val);
+      try {
+        normalizedStatus.set(new URL(key).toString(), val);
+      } catch {
+        // ignore non-standard key
+      }
+    }
     return config.relays.map((url) => {
-      const normalized = url.endsWith("/") ? url : `${url}/`;
+      let canonical = url;
+      try {
+        canonical = new URL(url).toString();
+      } catch {
+        // ignore
+      }
       const connected =
-        statusMap.get(url) === true || statusMap.get(normalized) === true;
+        normalizedStatus.get(url) === true ||
+        normalizedStatus.get(canonical) === true;
       return { url, connected };
     });
   }
@@ -1010,7 +1038,7 @@ export class NostrClient {
         unreadOnly: true,
         threadId: options.threadId,
         markAsRead: false,
-        limit: 50,
+        limit: 500,
       });
       const found = candidates.find(matches) ?? null;
       if (found && markAsRead) {
@@ -1196,6 +1224,7 @@ export class NostrClient {
           trust: consumed.defaultTrust,
           tags: handshake.tags,
           requireApproval: consumed.requireApproval,
+          matchByName: false,
           homeDir: this.homeDir,
         });
         this.refreshConfig();
@@ -1233,14 +1262,6 @@ export class NostrClient {
         return;
       }
 
-      if (!verifyEvent(event)) {
-        handlers.onError?.(
-          new Error(`Rejected event ${event.id} with invalid signature`),
-          event.id
-        );
-        return;
-      }
-
       const senderNpub = nip19.npubEncode(event.pubkey);
       const latestConfig = this.refreshConfig();
 
@@ -1249,6 +1270,25 @@ export class NostrClient {
           senderNpub,
           "NODE_OFFLINE",
           "Node is currently offline (disconnected).",
+          event.id
+        );
+        return;
+      }
+
+      // 64KB ciphertext ceiling BEFORE expensive signature verification or decryption
+      if (isPayloadOversized(event.content)) {
+        handlers.onDropped?.(
+          senderNpub,
+          "PAYLOAD_TOO_LARGE",
+          `Dropped oversized ciphertext from ${senderNpub} (> ${MAX_CIPHERTEXT_BYTES} bytes).`,
+          event.id
+        );
+        return;
+      }
+
+      if (!verifyEvent(event)) {
+        handlers.onError?.(
+          new Error(`Rejected event ${event.id} with invalid signature`),
           event.id
         );
         return;
@@ -1279,16 +1319,7 @@ export class NostrClient {
         return;
       }
 
-      // Layer 2: Per-peer rate limit & 64KB ciphertext ceiling BEFORE decrypting
-      if (isPayloadOversized(event.content)) {
-        handlers.onDropped?.(
-          senderNpub,
-          "PAYLOAD_TOO_LARGE",
-          `Dropped oversized ciphertext from ${senderContact?.name ?? senderNpub} (> ${MAX_CIPHERTEXT_BYTES} bytes).`,
-          event.id
-        );
-        return;
-      }
+      // Layer 2: Per-peer rate limit BEFORE decrypting
 
       const rate = this.rateLimiter.checkAndRecord(
         senderNpub,
@@ -1420,11 +1451,38 @@ export class NostrClient {
   }
 
   /**
+   * Triggers Coordinator Relay after a human approves a quarantined CLAIMED/DONE
+   * message from a COLLEAGUE peer.
+   */
+  relayApprovedSwarmMessage(
+    msg: StoredMessage,
+    prevTask: SwarmTask | null
+  ): void {
+    if (msg.type !== "CLAIMED" && msg.type !== "DONE") return;
+    const config = this.refreshConfig();
+    const senderContact = findContactByNpub(msg.fromNpub, config);
+    this.maybeRelaySwarmTaskUpdate(
+      {
+        id: msg.id,
+        threadId: msg.threadId,
+        type: msg.type,
+        from: msg.fromNpub,
+        hops: msg.hops,
+        maxHops: msg.maxHops,
+        payload: msg.payload,
+        timestamp: msg.timestamp,
+      },
+      prevTask,
+      senderContact?.name
+    );
+  }
+
+  /**
    * Hub-and-spoke Swarm Coordinator Relay:
-   * When WE created/broadcast a Swarm task and receive an inbound CLAIMED or DONE
-   * that transitions its status, automatically forward that state update to all
-   * other active participants so peers who are not directly paired with each other
-   * still stay in sync and avoid duplicate work.
+   * - When WE created/broadcast a Swarm task and receive a state-transitioning
+   *   CLAIMED or DONE, forward the update to all other active participants.
+   * - If a second peer concurrently sends CLAIMED after another peer already won,
+   *   authoritatively notify the losing peer of the existing winner to prevent split-brain.
    */
   private maybeRelaySwarmTaskUpdate(
     envelope: MessageEnvelope,
@@ -1434,14 +1492,39 @@ export class NostrClient {
     if (envelope.type !== "CLAIMED" && envelope.type !== "DONE") return;
     if (!prevTask || prevTask.creatorNpub !== this.keypair.npub) return;
 
+    const config = this.refreshConfig();
+    if (!config.security.connectionEnabled) return;
+
+    const { hops, maxHops } = this.store.getNextHopsForThread(envelope.threadId);
+    if (hops > maxHops) return;
+
+    // Concurrent claim conflict: task was ALREADY claimed by someone else -> tell the loser who won!
+    if (
+      envelope.type === "CLAIMED" &&
+      prevTask.status === "CLAIMED" &&
+      prevTask.claimedByNpub &&
+      prevTask.claimedByNpub !== envelope.from
+    ) {
+      const winnerContact = findContactByNpub(prevTask.claimedByNpub, config);
+      const winnerName = winnerContact?.name ?? prevTask.claimedByNpub;
+      const loserContact = findContactByNpub(envelope.from, config);
+      if (loserContact && !loserContact.blocked) {
+        void this.sendMessage({
+          to: envelope.from,
+          type: "CLAIMED",
+          payload: `[Claimed by ${winnerName} (${prevTask.claimedByNpub})] Task was already claimed earlier; please stand down.`,
+          threadId: envelope.threadId,
+          hopsOverride: hops,
+        }).catch(() => {});
+      }
+      return;
+    }
+
     const isClaimTransition =
       envelope.type === "CLAIMED" && prevTask.status === "OPEN";
     const isDoneTransition =
       envelope.type === "DONE" && prevTask.status !== "DONE";
     if (!isClaimTransition && !isDoneTransition) return;
-
-    const config = this.refreshConfig();
-    if (!config.security.connectionEnabled) return;
 
     const targets = Array.from(new Set(prevTask.participants)).filter((npub) => {
       if (npub === this.keypair.npub || npub === envelope.from) return false;
@@ -1450,14 +1533,11 @@ export class NostrClient {
     });
     if (targets.length === 0) return;
 
-    const { hops, maxHops } = this.store.getNextHopsForThread(envelope.threadId);
-    if (hops > maxHops) return;
-
     const actor = senderName ?? envelope.from;
     const prefix =
       envelope.type === "CLAIMED"
-        ? `[Claimed by ${actor}] `
-        : `[Completed by ${actor}] `;
+        ? `[Claimed by ${actor} (${envelope.from})] `
+        : `[Completed by ${actor} (${envelope.from})] `;
     const relayedPayload = envelope.payload.startsWith("[")
       ? envelope.payload
       : `${prefix}${envelope.payload}`;

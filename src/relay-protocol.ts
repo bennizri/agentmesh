@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import type http from "node:http";
 import { verifyEvent, type Event } from "nostr-tools/pure";
 import type { WebSocket } from "ws";
@@ -22,7 +23,9 @@ export interface RelayRuntime {
   maxClients: number;
   maxSubsPerClient: number;
   maxEventsPerMinute: number;
+  maxReqsPerMinute: number;
   rateLimiter: PeerRateLimiter;
+  reqRateLimiter: PeerRateLimiter;
   clientSubs: Map<WebSocket, Map<string, RelayFilter[]>>;
   startedAt: number;
 }
@@ -33,18 +36,41 @@ export function sendJson(ws: WebSocket, payload: unknown): void {
   }
 }
 
+function timingSafeMatch(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
+}
+
 export function checkUpgradeAuth(
   req: http.IncomingMessage,
   parsedUrl: URL,
   authToken: string | undefined
 ): boolean {
-  if (!authToken) return true;
-  const qToken = parsedUrl.searchParams.get("token");
+  if (!authToken) {
+    // Prevent Cross-Site WebSocket Hijacking (CSWSH) from arbitrary browser tabs when no token is set
+    const origin = req.headers.origin;
+    if (origin) {
+      try {
+        const host = new URL(origin).hostname.toLowerCase();
+        if (host !== "127.0.0.1" && host !== "localhost" && host !== "[::1]") {
+          return false;
+        }
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  }
+  const qToken = parsedUrl.searchParams.get("token") ?? "";
   const authHeader = req.headers.authorization ?? "";
   const bearer = authHeader.startsWith("Bearer ")
     ? authHeader.slice("Bearer ".length).trim()
     : "";
-  return qToken === authToken || bearer === authToken;
+  return (
+    (qToken.length > 0 && timingSafeMatch(qToken, authToken)) ||
+    (bearer.length > 0 && timingSafeMatch(bearer, authToken))
+  );
 }
 
 export function computeStats(rt: RelayRuntime) {
@@ -175,9 +201,11 @@ function handleEventVerb(
     return;
   }
 
-  rt.store.saveEvent(event);
+  const inserted = rt.store.saveEvent(event);
   sendJson(ws, ["OK", event.id, true, ""]);
-  broadcastToSubscribers(rt, event);
+  if (inserted) {
+    broadcastToSubscribers(rt, event);
+  }
 }
 
 function broadcastToSubscribers(rt: RelayRuntime, event: Event): void {
@@ -195,8 +223,14 @@ function handleReqVerb(
   rt: RelayRuntime,
   ws: WebSocket,
   subs: Map<string, RelayFilter[]>,
-  msg: unknown[]
+  msg: unknown[],
+  clientKey: string
 ): void {
+  const rate = rt.reqRateLimiter.checkAndRecord(clientKey, rt.maxReqsPerMinute);
+  if (!rate.allowed) {
+    sendJson(ws, ["NOTICE", `rate-limited: exceeded ${rate.limit} REQ/min`]);
+    return;
+  }
   const subId = typeof msg[1] === "string" ? msg[1] : "";
   if (!subId || subId.length > 128) {
     sendJson(ws, ["NOTICE", "invalid: REQ requires a valid subscription id"]);
@@ -256,7 +290,7 @@ export function handleWsFrame(
   if (verb === "EVENT") {
     handleEventVerb(rt, ws, msg[1], clientKey);
   } else if (verb === "REQ") {
-    handleReqVerb(rt, ws, subs, msg);
+    handleReqVerb(rt, ws, subs, msg, clientKey);
   } else if (verb === "CLOSE") {
     if (typeof msg[1] === "string") subs.delete(msg[1]);
   } else {

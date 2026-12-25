@@ -15,11 +15,20 @@ export interface RelayStoreOptions {
   maxQueryLimit: number;
 }
 
+const MAX_P_TAGS_PER_EVENT = 32;
+const HEX_64_RE = /^[0-9a-f]{64}$/i;
+
 export function extractPTags(event: Event): string[] {
   const tags = new Set<string>();
   for (const t of event.tags) {
-    if (Array.isArray(t) && t[0] === "p" && typeof t[1] === "string" && t[1]) {
+    if (
+      Array.isArray(t) &&
+      t[0] === "p" &&
+      typeof t[1] === "string" &&
+      HEX_64_RE.test(t[1])
+    ) {
       tags.add(t[1].toLowerCase());
+      if (tags.size >= MAX_P_TAGS_PER_EVENT) break;
     }
   }
   return Array.from(tags);
@@ -66,14 +75,20 @@ export class RelayStore {
       fs.mkdirSync(path.dirname(options.dbPath), { recursive: true, mode: 0o700 });
     }
     this.db = new Database(options.dbPath);
+    this.initSchema();
     if (options.dbPath !== ":memory:") {
-      try {
-        fs.chmodSync(options.dbPath, 0o600);
-      } catch {
-        // ignore on non-POSIX filesystems
+      for (const file of [
+        options.dbPath,
+        `${options.dbPath}-wal`,
+        `${options.dbPath}-shm`,
+      ]) {
+        try {
+          if (fs.existsSync(file)) fs.chmodSync(file, 0o600);
+        } catch {
+          // ignore on non-POSIX filesystems
+        }
       }
     }
-    this.initSchema();
   }
 
   private initSchema(): void {
@@ -105,8 +120,9 @@ export class RelayStore {
     `);
   }
 
-  saveEvent(event: Event, nowMs: number = Date.now()): void {
+  saveEvent(event: Event, nowMs: number = Date.now()): boolean {
     const pTags = extractPTags(event);
+    let inserted = false;
     const tx = this.db.transaction(() => {
       const info = this.db
         .prepare(
@@ -123,18 +139,22 @@ export class RelayStore {
           nowMs
         );
 
-      if (info.changes > 0 && pTags.length > 0) {
-        const stmt = this.db.prepare(
-          `INSERT OR IGNORE INTO relay_p_tags (p_tag, event_id, created_at)
-           VALUES (?, ?, ?)`
-        );
-        for (const p of pTags) {
-          stmt.run(p, event.id.toLowerCase(), event.created_at);
+      if (info.changes > 0) {
+        inserted = true;
+        if (pTags.length > 0) {
+          const stmt = this.db.prepare(
+            `INSERT OR IGNORE INTO relay_p_tags (p_tag, event_id, created_at)
+             VALUES (?, ?, ?)`
+          );
+          for (const p of pTags) {
+            stmt.run(p, event.id.toLowerCase(), event.created_at);
+          }
         }
       }
     });
     tx();
-    this.enforceMaxEvents();
+    if (inserted) this.enforceMaxEvents();
+    return inserted;
   }
 
   /** Prunes strictly by server-recorded stored_at so future-dated events cannot evade expiration. */
@@ -170,7 +190,9 @@ export class RelayStore {
     for (const filter of filters) {
       for (const ev of this.querySingleFilter(filter)) {
         dedup.set(ev.id, ev);
+        if (dedup.size >= this.maxQueryLimit) break;
       }
+      if (dedup.size >= this.maxQueryLimit) break;
     }
     return Array.from(dedup.values()).sort(
       (a, b) => a.created_at - b.created_at

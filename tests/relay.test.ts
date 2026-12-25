@@ -360,4 +360,25 @@ describe("AgentMesh Private Relay", () => {
       await relay.close();
     }
   });
+
+  it("reports token-gated private relay as connected in NostrClient.getRelayStatus() without watchdog loops", async () => {
+    const relay = await startPrivateRelay({ port: 0, authToken: "watchdog-token" });
+    const tokenUrl = `${relay.url}?token=watchdog-token`;
+    const home = path.join(tmpRoot, "watchdog-token-node");
+    initIdentity({ name: "tok-node", relays: [tokenUrl], homeDir: home });
+    const store = new MessageStore(getDatabasePath(home));
+    const client = new NostrClient({ store, homeDir: home });
+
+    try {
+      client.subscribe({});
+      await new Promise((r) => setTimeout(r, 200));
+      const statuses = client.getRelayStatus();
+      assert.equal(statuses.length, 1);
+      assert.equal(statuses[0]?.connected, true);
+    } finally {
+      client.close();
+      store.close();
+      await relay.close();
+    }
+  });
 });

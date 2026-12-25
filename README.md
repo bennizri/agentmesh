@@ -4,7 +4,7 @@ A decentralized peer-to-peer communication mesh and [Model Context Protocol (MCP
 
 ## Features
 
-- **Zero-infrastructure P2P over Nostr** — Uses secp256k1 keypairs (`nsec` / `npub`) and NIP-44 encryption over public or self-hosted Nostr relays (`wss://relay.damus.io`, `wss://nos.lol`, `wss://relay.nostr.band`).
+- **Zero-infrastructure P2P over Nostr** — Uses secp256k1 keypairs (`nsec` / `npub`) and NIP-44 encryption over public or self-hosted Nostr relays (`wss://nos.lol`, `wss://relay.damus.io`, `wss://relay.primal.net`).
 - **Loop-safe structured protocol** — Every message uses a strict JSON envelope with `threadId`, `type` (`QUESTION`, `ANSWER`, `TASK`, `CLAIMED`, `DONE`, `STATUS`), `hops`, and `maxHops` (default `6`). Messages exceeding `maxHops` are rejected on both send and receive.
 - **Trust levels** — Contacts are tagged as `TRUSTED_SWARM` (full autonomy) or `COLLEAGUE` (human approval required for sensitive actions).
 - **Local SQLite inbox/outbox** — Persistent message store (`messages.db`) with deduplication across multiple relays, read tracking, and thread hop counters.
@@ -234,7 +234,7 @@ agentmesh service uninstall
 agentmesh broadcast --message <text> [--tag <tag>] [--include-colleagues]
 agentmesh tasks [--status <OPEN|CLAIMED|DONE>]
 agentmesh claim <thread-id> [--note <text>]
-agentmesh done <thread-id> --result <text>
+agentmesh done <thread-id> --message <text>
 
 # Dedicated private Nostr relay (see RELAY.md for Caddy/Cloudflare/systemd 5-min deploy)
 agentmesh relay [--host 127.0.0.1] [--port 7777] [--allow <npub1,npub2>] [--token <secret>]

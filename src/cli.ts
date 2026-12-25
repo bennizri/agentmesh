@@ -186,10 +186,10 @@ program
         console.log(`  Thread:    ${result.envelope.threadId}`);
         console.log(`  Hops:      ${result.envelope.hops}/${result.envelope.maxHops}`);
         console.log(`  Event ID:  ${result.eventId}`);
-        console.log(`  Relays OK: ${result.publishedRelays.join(", ")}`);
+        console.log(`  Relays OK: ${result.publishedRelays.map(maskRelayUrl).join(", ")}`);
         if (result.failedRelays.length > 0) {
           console.log(
-            `  Relays Failed: ${result.failedRelays.map((f) => `${f.relay} (${f.error})`).join(", ")}`
+            `  Relays Failed: ${result.failedRelays.map((f) => `${maskRelayUrl(f.relay)} (${f.error})`).join(", ")}`
           );
         }
       } finally {
@@ -483,6 +483,14 @@ program
     }) => {
       const homeDir = getNodeHome();
       const config = loadConfig(homeDir);
+      if (opts.swarmReadonly) {
+        const rel = path.relative(path.resolve(process.cwd()), path.resolve(homeDir));
+        if (rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))) {
+          throw new Error(
+            `Refusing --swarm-readonly from ${process.cwd()} because it contains your AgentMesh home (${homeDir}, which holds your private key). Run from a project subfolder instead.`
+          );
+        }
+      }
       const store = new MessageStore(getDatabasePath(homeDir));
       const nostr = new NostrClient({ config, store, homeDir });
 
@@ -830,7 +838,7 @@ program
     try {
       const result = await nostr.joinWithInviteLink(link);
       console.log(`Pairing request sent to "${result.peerContact.name}" (${result.peerContact.npub})`);
-      console.log(`  Relays OK: ${result.publishedRelays.join(", ")}`);
+      console.log(`  Relays OK: ${result.publishedRelays.map(maskRelayUrl).join(", ")}`);
       console.log("You can now message them once their node processes the invite.");
     } finally {
       nostr.close();
@@ -876,18 +884,30 @@ program
         peerNpub = result.peerContact.npub;
         peerName = result.peerContact.name;
         console.log(`Connected to "${peerName}" (${peerNpub})`);
-        console.log(`Relays OK: ${result.publishedRelays.join(", ")}`);
+        console.log(`Relays OK: ${result.publishedRelays.map(maskRelayUrl).join(", ")}`);
       } finally {
         nostr.close();
         store.close();
       }
 
-      const ui = await startUiServer({
-        homeDir,
-        port,
-        openBrowser: opts.open,
-        initialPeerNpub: peerNpub,
-      });
+      let ui;
+      try {
+        ui = await startUiServer({
+          homeDir,
+          port,
+          openBrowser: opts.open,
+          initialPeerNpub: peerNpub,
+        });
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (code === "EADDRINUSE") {
+          console.log(
+            `AgentMesh UI is already running at http://127.0.0.1:${port}/#peer=${encodeURIComponent(peerNpub)}`
+          );
+          return;
+        }
+        throw err;
+      }
 
       console.log(`AgentMesh Messaging App running at: ${ui.url}/#peer=${encodeURIComponent(peerNpub)}`);
       console.log("Press Ctrl+C to stop.");

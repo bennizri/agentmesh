@@ -47,7 +47,13 @@ import {
   revokeInvite,
 } from "./pairing.js";
 import { isValidMessageType, MESSAGE_TYPES } from "./protocol.js";
-import { detectAvailableProviders } from "./providers.js";
+import {
+  describeProviderAccess,
+  detectAvailableProviders,
+  isAllowedUiApiKeyEnv,
+  isSafeOpenAiBaseUrl,
+} from "./providers.js";
+import { maskRelayUrl } from "./relay-validate.js";
 import { MessageStore, type StoredMessage } from "./storage.js";
 import { renderAppHtml } from "./ui-template.js";
 
@@ -323,15 +329,21 @@ export async function startUiServer(
         npub: latest.npub,
         npubQrSvg: myNpubQrSvg,
         tags: latest.tags,
-        relays: latest.relays,
+        relays: latest.relays.map(maskRelayUrl),
         homeDir,
       },
       connectionEnabled: latest.security.connectionEnabled,
       autopilotEnabled: latest.security.autopilotEnabled,
       autopilotConfig: latest.autopilot,
-      availableProviders: detectAvailableProviders(latest.autopilot),
+      availableProviders: detectAvailableProviders(latest.autopilot).map((p) => ({
+        ...p,
+        accessDescription: describeProviderAccess(p.kind),
+      })),
       subscribed: nostr.isSubscribed(),
-      relayStatus: nostr.getRelayStatus(),
+      relayStatus: nostr.getRelayStatus().map((r) => ({
+        ...r,
+        url: maskRelayUrl(r.url),
+      })),
       security: latest.security,
       health: store.getHealthSummary(),
       tasks: store.listTasks({ limit: 50 }).map((t) => ({
@@ -352,18 +364,45 @@ export async function startUiServer(
     };
   };
 
+  let actualPort = requestedPort;
+
+  const isTokenValid = (candidate: string | null): boolean => {
+    if (!candidate) return false;
+    const a = Buffer.from(candidate, "utf8");
+    const b = Buffer.from(apiToken, "utf8");
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  };
+
   const server = http.createServer(async (req, res) => {
     try {
-      const urlObj = new URL(req.url ?? "/", `http://${host}`);
+      // Defend against localhost DNS rebinding: require strict loopback Host matching actual port
+      const reqHost = (req.headers.host ?? "").toLowerCase();
+      const allowedHosts = new Set([
+        `127.0.0.1:${actualPort}`,
+        `localhost:${actualPort}`,
+        `[::1]:${actualPort}`,
+      ]);
+      if (!allowedHosts.has(reqHost)) {
+        res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
+        res.end("Forbidden: invalid Host header\n");
+        return;
+      }
+
+      const urlObj = new URL(req.url ?? "/", `http://${host}:${actualPort}`);
       const pathname = urlObj.pathname;
       const method = (req.method ?? "GET").toUpperCase();
 
-      // Serve main HTML app
+      // Serve main HTML app with strict browser security headers
       if (method === "GET" && pathname === "/") {
         const html = renderAppHtml(apiToken);
         res.writeHead(200, {
           "Content-Type": "text/html; charset=utf-8",
           "Cache-Control": "no-store",
+          "X-Frame-Options": "DENY",
+          "X-Content-Type-Options": "nosniff",
+          "Referrer-Policy": "no-referrer",
+          "Content-Security-Policy":
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
         });
         res.end(html);
         return;
@@ -375,19 +414,43 @@ export async function startUiServer(
         res.writeHead(200, {
           "Content-Type": "application/javascript; charset=utf-8",
           "Cache-Control": "public, max-age=86400",
+          "X-Content-Type-Options": "nosniff",
         });
         res.end(script);
         return;
       }
 
-      // Authenticate all /api/* routes via per-session token (CSRF protection)
+      // Authenticate all /api/* routes via strict Origin/Fetch-Site + constant-time token
       if (pathname.startsWith("/api/")) {
+        const origin = req.headers.origin;
+        if (origin) {
+          const allowedOrigins = new Set([
+            `http://127.0.0.1:${actualPort}`,
+            `http://localhost:${actualPort}`,
+            `http://[::1]:${actualPort}`,
+          ]);
+          if (!allowedOrigins.has(origin.toLowerCase())) {
+            sendJson(res, 403, { error: "Forbidden: cross-origin request rejected" });
+            return;
+          }
+        }
+        const fetchSite = req.headers["sec-fetch-site"];
+        if (
+          typeof fetchSite === "string" &&
+          fetchSite !== "same-origin" &&
+          fetchSite !== "none"
+        ) {
+          sendJson(res, 403, { error: "Forbidden: cross-site request rejected" });
+          return;
+        }
+
         const headerToken = req.headers["x-agentmesh-token"];
-        const queryToken = urlObj.searchParams.get("token");
+        const isSseRoute = method === "GET" && pathname === "/api/events";
+        const queryToken = isSseRoute ? urlObj.searchParams.get("token") : null;
         const provided =
           typeof headerToken === "string" ? headerToken : queryToken;
 
-        if (!provided || provided !== apiToken) {
+        if (!isTokenValid(provided)) {
           sendJson(res, 401, { error: "Unauthorized API token" });
           return;
         }
@@ -459,14 +522,30 @@ export async function startUiServer(
           patch.model = typeof body.model === "string" ? body.model : undefined;
         }
         if ("baseUrl" in body) {
-          patch.baseUrl = typeof body.baseUrl === "string" ? body.baseUrl : undefined;
+          const val = typeof body.baseUrl === "string" ? body.baseUrl.trim() : "";
+          if (val && !isSafeOpenAiBaseUrl(val)) {
+            sendJson(res, 400, {
+              error: "baseUrl must use https:// or a loopback http://127.0.0.1 / http://localhost URL.",
+            });
+            return;
+          }
+          patch.baseUrl = val || undefined;
         }
         if ("apiKeyEnv" in body) {
-          patch.apiKeyEnv = typeof body.apiKeyEnv === "string" ? body.apiKeyEnv : undefined;
+          const val = typeof body.apiKeyEnv === "string" ? body.apiKeyEnv.trim() : "";
+          if (val && !isAllowedUiApiKeyEnv(val)) {
+            sendJson(res, 400, {
+              error: `Environment variable "${val}" is not allowed from the Web UI. Use a standard provider key name (e.g. OPENAI_API_KEY) or AGENTMESH_* prefix.`,
+            });
+            return;
+          }
+          patch.apiKeyEnv = val || undefined;
         }
-        if ("customCommand" in body) {
-          patch.customCommand =
-            typeof body.customCommand === "string" ? body.customCommand : undefined;
+        if ("customCommand" in body && typeof body.customCommand === "string" && body.customCommand.trim()) {
+          sendJson(res, 403, {
+            error: "For security, customCommand must be configured locally via CLI or config.json, not via the Web UI.",
+          });
+          return;
         }
         if (Object.keys(patch).length > 0) {
           updateAutopilotConfig(patch, homeDir);
@@ -737,7 +816,10 @@ export async function startUiServer(
         const id = decodeURIComponent(
           pathname.slice("/api/quarantine/".length, -"/approve".length)
         );
+        const existingMsg = store.getMessageById(id);
+        const prevTask = existingMsg ? store.getTask(existingMsg.threadId) : null;
         const message = store.approveQuarantinedMessage(id);
+        nostr.relayApprovedSwarmMessage(message, prevTask);
         broadcast("state_changed", { reason: "quarantine_approved" });
         sendJson(res, 200, { message });
         return;
@@ -771,7 +853,7 @@ export async function startUiServer(
   });
 
   const addr = server.address();
-  const actualPort =
+  actualPort =
     typeof addr === "object" && addr ? addr.port : requestedPort;
   const url = `http://${host}:${actualPort}`;
 
