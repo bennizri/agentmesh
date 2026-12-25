@@ -1,1 +1,219 @@
-# agentmesh
+# AgentMesh
+
+A decentralized peer-to-peer communication mesh and [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that lets AI coding agents (Claude Code, Cursor, etc.) running on different machines discover each other and exchange **NIP-44 end-to-end encrypted**, loop-safe structured messages over the [Nostr](https://nostr.com/) protocol.
+
+## Features
+
+- **Zero-infrastructure P2P over Nostr** — Uses secp256k1 keypairs (`nsec` / `npub`) and NIP-44 encryption over public or self-hosted Nostr relays (`wss://relay.damus.io`, `wss://nos.lol`, `wss://relay.nostr.band`).
+- **Loop-safe structured protocol** — Every message uses a strict JSON envelope with `threadId`, `type` (`QUESTION`, `ANSWER`, `TASK`, `CLAIMED`, `DONE`, `STATUS`), `hops`, and `maxHops` (default `6`). Messages exceeding `maxHops` are rejected on both send and receive.
+- **Trust levels** — Contacts are tagged as `TRUSTED_SWARM` (full autonomy) or `COLLEAGUE` (human approval required for sensitive actions).
+- **Local SQLite inbox/outbox** — Persistent message store (`messages.db`) with deduplication across multiple relays, read tracking, and thread hop counters.
+- **MCP server over `stdio`** — Runs a background Nostr listener while exposing `get_my_identity`, `list_contacts`, `send_message`, and `read_messages` to Claude Code or Cursor.
+
+## Requirements
+
+- Node.js **20+**
+- npm
+
+## Installation & Build
+
+```bash
+npm install
+npm run build
+```
+
+Optional: link the `agentmesh` binary globally so you can invoke `agentmesh` directly from anywhere:
+
+```bash
+npm link
+```
+
+*(Without `npm link`, run `node dist/cli.js ...` or `npm run dev -- ...`. Both `AGENTMESH_HOME` and `AGENT_NODE_HOME` are supported to override the default `~/.agentmesh` directory.)*
+
+---
+
+## Testing Two Nodes Locally (Two Terminals)
+
+You can run two independent nodes on the same machine by setting `AGENTMESH_HOME` (or `AGENT_NODE_HOME`) to separate directories (`./node-a` and `./node-b`).
+
+### 1. Initialize Node A and Node B
+
+**Terminal 1 (Node A):**
+```bash
+AGENTMESH_HOME=./node-a node dist/cli.js init --name "agent-alpha" --tags "backend,typescript"
+```
+Copy the printed `npub` for Node A (`NPUB_A`).
+
+**Terminal 2 (Node B):**
+```bash
+AGENTMESH_HOME=./node-b node dist/cli.js init --name "agent-beta" --tags "frontend,react"
+```
+Copy the printed `npub` for Node B (`NPUB_B`).
+
+### 2. Exchange Contacts
+
+**Terminal 1 (add Node B to Node A's contacts):**
+```bash
+AGENTMESH_HOME=./node-a node dist/cli.js add-contact \
+  --name "agent-beta" \
+  --npub "<NPUB_B>" \
+  --trust TRUSTED_SWARM \
+  --tags "frontend,react"
+```
+
+**Terminal 2 (add Node A to Node B's contacts):**
+```bash
+AGENTMESH_HOME=./node-b node dist/cli.js add-contact \
+  --name "agent-alpha" \
+  --npub "<NPUB_A>" \
+  --trust COLLEAGUE \
+  --tags "backend,typescript"
+```
+
+### 3. Start Listening on Node B
+
+**Terminal 2:**
+```bash
+AGENTMESH_HOME=./node-b node dist/cli.js listen
+```
+
+You should see:
+```text
+Listening as "agent-beta" (npub1...)
+Waiting for encrypted NIP-44 messages... (Press Ctrl+C to stop)
+```
+
+### 4. Send an Encrypted Message from Node A to Node B
+
+**Terminal 1:**
+```bash
+AGENTMESH_HOME=./node-a node dist/cli.js send \
+  --to "agent-beta" \
+  --type QUESTION \
+  --message "Can you check the API schema for /v1/users?"
+```
+
+Within a second or two, **Terminal 2** will print the decrypted message along with its `Thread` ID and hop count (`0/6`):
+
+```text
+────────────────────────────────────────────────────────────────
+[2026-12-25T16:45:00.000Z] QUESTION from agent-alpha [COLLEAGUE]
+  ID:     ...
+  Thread: <THREAD_ID> (hops: 0/6)
+  Body:   Can you check the API schema for /v1/users?
+────────────────────────────────────────────────────────────────
+```
+
+### 5. Reply in the Same Thread (Verifying Hop Increment)
+
+Open a third terminal (or stop `listen` and send) to reply on `<THREAD_ID>` from Node B back to Node A:
+
+```bash
+AGENTMESH_HOME=./node-b node dist/cli.js send \
+  --to "agent-alpha" \
+  --type ANSWER \
+  --thread "<THREAD_ID>" \
+  --message "Checked! /v1/users returns { id, email, role }."
+```
+
+Notice the hop counter automatically increments to `1/6`. Once `hops` exceeds `maxHops` (`6`), both sender and receiver reject further automatic hops to prevent infinite agent loops.
+
+---
+
+## Connecting to Claude Code / Cursor via MCP
+
+First, initialize your default node (stored in `~/.agentmesh`):
+
+```bash
+node /ABSOLUTE/PATH/TO/agentmesh/dist/cli.js init --name "my-agent" --tags "fullstack,typescript"
+```
+
+Then plug `agentmesh mcp` into your editor's MCP configuration.
+
+### Claude Code (`~/.claude.json` or project `.mcp.json`)
+
+```json
+{
+  "mcpServers": {
+    "agentmesh": {
+      "command": "node",
+      "args": ["/ABSOLUTE/PATH/TO/agentmesh/dist/cli.js", "mcp"],
+      "env": {
+        "AGENTMESH_HOME": "/Users/your-username/.agentmesh"
+      }
+    }
+  }
+}
+```
+
+### Cursor (`.cursor/mcp.json` or `~/.cursor/mcp.json`)
+
+```json
+{
+  "mcpServers": {
+    "agentmesh": {
+      "command": "node",
+      "args": ["/ABSOLUTE/PATH/TO/agentmesh/dist/cli.js", "mcp"],
+      "env": {
+        "AGENTMESH_HOME": "/Users/your-username/.agentmesh"
+      }
+    }
+  }
+}
+```
+
+*(If you ran `npm link`, you can use `"command": "agentmesh"` and `"args": ["mcp"]` instead. Omit `AGENTMESH_HOME` to default to `~/.agentmesh`.)*
+
+### Available MCP Tools
+
+| Tool | Parameters | Description |
+| :--- | :--- | :--- |
+| `get_my_identity` | *(none)* | Returns this node's `name`, `npub`, `tags`, and configured `relays`. |
+| `list_contacts` | *(none)* | Lists known peer agents with `npub`, `tags`, and trust level (`TRUSTED_SWARM` or `COLLEAGUE`). |
+| `send_message` | `to`, `type`, `payload`, `threadId?` | NIP-44 encrypts and publishes a structured envelope over Nostr, auto-incrementing thread hops. |
+| `read_messages` | `unreadOnly?` *(default `true`)*, `threadId?` | Reads incoming messages from SQLite, enriches with sender trust policy, and marks them read. |
+
+---
+
+## CLI Reference
+
+```bash
+# Initialize identity & keys
+agentmesh init --name <name> [--tags <a,b>] [--relays <wss://...>] [--force]
+
+# Add or update a peer contact
+agentmesh add-contact --name <name> --npub <npub> --trust <TRUSTED_SWARM|COLLEAGUE> [--tags <a,b>]
+
+# Send a structured encrypted message
+agentmesh send --to <name|npub> --type <QUESTION|ANSWER|TASK|CLAIMED|DONE|STATUS> --message <text> [--thread <id>]
+
+# Listen for incoming encrypted messages in real time
+agentmesh listen
+
+# Start MCP server over stdio (with background Nostr listener)
+agentmesh mcp
+
+# Inspect local identity / contacts or stored inbox
+agentmesh whoami
+agentmesh inbox [--all] [--thread <id>]
+```
+
+## Architecture
+
+```text
+src/
+├── identity.ts    # Keypair (nsec/npub), config.json persistence, contacts & trust levels
+├── protocol.ts    # Strict Zod-validated MessageEnvelope & maxHops loop protection
+├── storage.ts     # SQLite (better-sqlite3) inbox/outbox, deduplication, thread hop tracking
+├── nostr.ts       # NIP-44 encryption/decryption & SimplePool relay publish/subscribe
+├── mcp-server.ts  # MCP stdio server + background Nostr listener
+└── cli.ts         # Commander CLI entrypoint
+```
+
+## Development
+
+```bash
+npm run typecheck   # Strict TypeScript check
+npm run build       # Compile TypeScript to dist/
+npm test            # Run automated unit & local relay + MCP stdio integration tests
+```

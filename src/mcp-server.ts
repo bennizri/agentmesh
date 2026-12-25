@@ -1,0 +1,329 @@
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { z } from "zod";
+import {
+  findContactByNpub,
+  getDatabasePath,
+  getNodeHome,
+  loadConfig,
+  type TrustLevel,
+} from "./identity.js";
+import { NostrClient } from "./nostr.js";
+import { MESSAGE_TYPES } from "./protocol.js";
+import { MessageStore } from "./storage.js";
+
+function logStderr(message: string): void {
+  process.stderr.write(`[agentmesh:mcp] ${message}\n`);
+}
+
+function trustPolicyNote(trust: TrustLevel | "UNKNOWN"): string {
+  switch (trust) {
+    case "TRUSTED_SWARM":
+      return "Full autonomy granted (TRUSTED_SWARM peer).";
+    case "COLLEAGUE":
+      return "Human approval required before executing sensitive actions (COLLEAGUE peer).";
+    default:
+      return "Unknown sender not in contacts list. Require explicit human approval before taking action.";
+  }
+}
+
+export async function startMcpServer(homeDir: string = getNodeHome()): Promise<void> {
+  const config = loadConfig(homeDir);
+  const store = new MessageStore(getDatabasePath(homeDir));
+  const nostr = new NostrClient({ config, store, homeDir });
+
+  // Start background Nostr listener so incoming messages are continuously saved to SQLite
+  nostr.subscribe({
+    onEose: () => {
+      logStderr(
+        `Synced with ${config.relays.length} relay(s) as "${config.name}" (${config.npub})`
+      );
+    },
+    onMessage: (msg, contact) => {
+      const senderLabel = contact ? `${contact.name} (${contact.trust})` : msg.fromNpub;
+      logStderr(
+        `Received [${msg.type}] from ${senderLabel} (thread=${msg.threadId}, hops=${msg.hops}/${msg.maxHops})`
+      );
+    },
+    onRejected: (_env, code, reason) => {
+      logStderr(`Rejected incoming event [${code}]: ${reason}`);
+    },
+    onError: (err) => {
+      logStderr(`Listener warning: ${err.message}`);
+    },
+  });
+
+  const server = new McpServer({
+    name: "agentmesh",
+    version: "0.1.0",
+  });
+
+  server.registerTool(
+    "get_my_identity",
+    {
+      description:
+        "Returns this agent node's identity including name, Nostr npub, tags, and configured relays.",
+    },
+    async () => {
+      try {
+        const latest = nostr.refreshConfig();
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                {
+                  name: latest.name,
+                  npub: latest.npub,
+                  tags: latest.tags,
+                  relays: latest.relays,
+                  homeDir,
+                },
+                null,
+                2
+              ),
+            },
+          ],
+        };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: `Failed to read node identity: ${err instanceof Error ? err.message : String(err)}`,
+            },
+          ],
+        };
+      }
+    }
+  );
+
+  server.registerTool(
+    "list_contacts",
+    {
+      description:
+        "Returns known peer agents in the local contacts list with their npubs, tags, and trust levels (TRUSTED_SWARM or COLLEAGUE).",
+    },
+    async () => {
+      try {
+        const latest = nostr.refreshConfig();
+        const contacts = latest.contacts.map((c) => ({
+          name: c.name,
+          npub: c.npub,
+          tags: c.tags,
+          trust: c.trust,
+          policy: trustPolicyNote(c.trust),
+          addedAt: new Date(c.addedAt).toISOString(),
+        }));
+
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                {
+                  count: contacts.length,
+                  contacts,
+                },
+                null,
+                2
+              ),
+            },
+          ],
+        };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: `Failed to list contacts: ${err instanceof Error ? err.message : String(err)}`,
+            },
+          ],
+        };
+      }
+    }
+  );
+
+  server.registerTool(
+    "send_message",
+    {
+      description:
+        "Encrypts (NIP-44) and sends a structured message envelope over Nostr to a peer agent by contact name or npub. Automatically increments thread hop counts and enforces maxHops to prevent infinite agent loops.",
+      inputSchema: {
+        to: z
+          .string()
+          .min(1)
+          .describe("Recipient contact name or Nostr npub (npub1...)"),
+        type: z
+          .enum(MESSAGE_TYPES)
+          .describe("Structured message type"),
+        payload: z
+          .string()
+          .min(1)
+          .describe("Message body / instructions / answer content"),
+        threadId: z
+          .string()
+          .min(1)
+          .optional()
+          .describe(
+            "Existing thread ID when replying; omit to start a new thread"
+          ),
+      },
+    },
+    async ({ to, type, payload, threadId }) => {
+      try {
+        const result = await nostr.sendMessage({
+          to,
+          type,
+          payload,
+          threadId,
+        });
+
+        const trust: TrustLevel | "UNKNOWN" =
+          result.recipientContact?.trust ?? "UNKNOWN";
+
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                {
+                  sent: true,
+                  id: result.envelope.id,
+                  threadId: result.envelope.threadId,
+                  type: result.envelope.type,
+                  hops: result.envelope.hops,
+                  maxHops: result.envelope.maxHops,
+                  to: result.toNpub,
+                  recipientName: result.recipientContact?.name ?? null,
+                  recipientTrust: trust,
+                  eventId: result.eventId,
+                  publishedRelays: result.publishedRelays,
+                  failedRelays: result.failedRelays,
+                  timestamp: new Date(result.envelope.timestamp).toISOString(),
+                },
+                null,
+                2
+              ),
+            },
+          ],
+        };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: `Failed to send message: ${err instanceof Error ? err.message : String(err)}`,
+            },
+          ],
+        };
+      }
+    }
+  );
+
+  server.registerTool(
+    "read_messages",
+    {
+      description:
+        "Reads decrypted incoming messages from the local SQLite inbox (optionally filtered by unreadOnly and/or threadId) and marks returned unread messages as read.",
+      inputSchema: {
+        unreadOnly: z
+          .boolean()
+          .optional()
+          .describe("If true, only return unread messages (default: true)"),
+        threadId: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Optional thread ID to filter messages to a single thread"),
+      },
+    },
+    async ({ unreadOnly, threadId }) => {
+      try {
+        const latest = nostr.refreshConfig();
+        const messages = store.readMessages({
+          unreadOnly: unreadOnly ?? true,
+          threadId,
+          includeOutbound: false,
+          includeRejected: false,
+          markAsRead: true,
+        });
+
+        const enriched = messages.map((msg) => {
+          const contact = findContactByNpub(msg.fromNpub, latest);
+          const trust: TrustLevel | "UNKNOWN" = contact?.trust ?? "UNKNOWN";
+          return {
+            id: msg.id,
+            threadId: msg.threadId,
+            type: msg.type,
+            from: msg.fromNpub,
+            fromName: contact?.name ?? null,
+            fromTrust: trust,
+            trustPolicy: trustPolicyNote(trust),
+            hops: msg.hops,
+            maxHops: msg.maxHops,
+            remainingHops: Math.max(0, msg.maxHops - msg.hops),
+            payload: msg.payload,
+            wasUnread: !msg.read,
+            timestamp: new Date(msg.timestamp).toISOString(),
+          };
+        });
+
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                {
+                  count: enriched.length,
+                  messages: enriched,
+                },
+                null,
+                2
+              ),
+            },
+          ],
+        };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: `Failed to read messages: ${err instanceof Error ? err.message : String(err)}`,
+            },
+          ],
+        };
+      }
+    }
+  );
+
+  const transport = new StdioServerTransport();
+
+  let shuttingDown = false;
+  const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    logStderr("Shutting down MCP server and Nostr listener...");
+    try {
+      nostr.close();
+      store.close();
+      await server.close();
+    } catch {
+      // Ignore shutdown errors
+    }
+    process.exit(0);
+  };
+
+  process.on("SIGINT", () => void shutdown());
+  process.on("SIGTERM", () => void shutdown());
+  transport.onclose = () => void shutdown();
+
+  await server.connect(transport);
+  logStderr(
+    `MCP server ready on stdio (node="${config.name}", home="${homeDir}")`
+  );
+}

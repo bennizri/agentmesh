@@ -1,0 +1,331 @@
+import fs from "node:fs";
+import path from "node:path";
+import Database from "better-sqlite3";
+import { getDatabasePath } from "./identity.js";
+import {
+  DEFAULT_MAX_HOPS,
+  type MessageEnvelope,
+  type MessageType,
+} from "./protocol.js";
+
+export type MessageDirection = "inbound" | "outbound";
+export type MessageStatus = "accepted" | "rejected_max_hops";
+
+export interface StoredMessage {
+  id: string;
+  nostrEventId: string;
+  threadId: string;
+  direction: MessageDirection;
+  type: MessageType;
+  fromNpub: string;
+  toNpub: string;
+  hops: number;
+  maxHops: number;
+  payload: string;
+  timestamp: number;
+  read: boolean;
+  status: MessageStatus;
+  createdAt: number;
+}
+
+export interface SaveMessageInput {
+  envelope: MessageEnvelope;
+  nostrEventId: string;
+  direction: MessageDirection;
+  toNpub: string;
+  status?: MessageStatus;
+  read?: boolean;
+}
+
+export interface ThreadState {
+  threadId: string;
+  lastHops: number;
+  maxHops: number;
+  messageCount: number;
+  lastMessageAt: number;
+}
+
+export interface ReadMessagesOptions {
+  unreadOnly?: boolean;
+  threadId?: string;
+  includeOutbound?: boolean;
+  includeRejected?: boolean;
+  markAsRead?: boolean;
+  limit?: number;
+}
+
+interface MessageRow {
+  id: string;
+  nostr_event_id: string;
+  thread_id: string;
+  direction: MessageDirection;
+  type: MessageType;
+  from_npub: string;
+  to_npub: string;
+  hops: number;
+  max_hops: number;
+  payload: string;
+  timestamp: number;
+  read: number;
+  status: MessageStatus;
+  created_at: number;
+}
+
+interface ThreadRow {
+  thread_id: string;
+  last_hops: number;
+  max_hops: number;
+  message_count: number;
+  last_message_at: number;
+}
+
+function rowToStoredMessage(row: MessageRow): StoredMessage {
+  return {
+    id: row.id,
+    nostrEventId: row.nostr_event_id,
+    threadId: row.thread_id,
+    direction: row.direction,
+    type: row.type,
+    fromNpub: row.from_npub,
+    toNpub: row.to_npub,
+    hops: row.hops,
+    maxHops: row.max_hops,
+    payload: row.payload,
+    timestamp: row.timestamp,
+    read: row.read === 1,
+    status: row.status,
+    createdAt: row.created_at,
+  };
+}
+
+export class MessageStore {
+  private readonly db: Database.Database;
+
+  constructor(dbPath: string = getDatabasePath()) {
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
+    this.db = new Database(dbPath);
+    this.db.pragma("journal_mode = WAL");
+    this.db.pragma("foreign_keys = ON");
+    this.migrate();
+  }
+
+  private migrate(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS messages (
+        id TEXT PRIMARY KEY,
+        nostr_event_id TEXT NOT NULL UNIQUE,
+        thread_id TEXT NOT NULL,
+        direction TEXT NOT NULL CHECK (direction IN ('inbound', 'outbound')),
+        type TEXT NOT NULL,
+        from_npub TEXT NOT NULL,
+        to_npub TEXT NOT NULL,
+        hops INTEGER NOT NULL,
+        max_hops INTEGER NOT NULL,
+        payload TEXT NOT NULL,
+        timestamp INTEGER NOT NULL,
+        read INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'accepted' CHECK (status IN ('accepted', 'rejected_max_hops')),
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS threads (
+        thread_id TEXT PRIMARY KEY,
+        last_hops INTEGER NOT NULL DEFAULT 0,
+        max_hops INTEGER NOT NULL DEFAULT ${DEFAULT_MAX_HOPS},
+        message_count INTEGER NOT NULL DEFAULT 0,
+        last_message_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_messages_thread_ts
+        ON messages (thread_id, timestamp ASC);
+
+      CREATE INDEX IF NOT EXISTS idx_messages_inbox
+        ON messages (direction, status, read, timestamp ASC);
+
+      CREATE INDEX IF NOT EXISTS idx_messages_event
+        ON messages (nostr_event_id);
+    `);
+  }
+
+  hasEvent(nostrEventId: string): boolean {
+    const row = this.db
+      .prepare("SELECT 1 FROM messages WHERE nostr_event_id = ? LIMIT 1")
+      .get(nostrEventId);
+    return row !== undefined;
+  }
+
+  saveMessage(input: SaveMessageInput): {
+    inserted: boolean;
+    message: StoredMessage;
+  } {
+    const status: MessageStatus = input.status ?? "accepted";
+    const isRead =
+      input.read ??
+      (input.direction === "outbound" || status === "rejected_max_hops");
+    const now = Date.now();
+
+    const tx = this.db.transaction((): { inserted: boolean; message: StoredMessage } => {
+      const insertResult = this.db
+        .prepare(
+          `INSERT OR IGNORE INTO messages (
+            id, nostr_event_id, thread_id, direction, type,
+            from_npub, to_npub, hops, max_hops, payload,
+            timestamp, read, status, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          input.envelope.id,
+          input.nostrEventId,
+          input.envelope.threadId,
+          input.direction,
+          input.envelope.type,
+          input.envelope.from,
+          input.toNpub,
+          input.envelope.hops,
+          input.envelope.maxHops,
+          input.envelope.payload,
+          input.envelope.timestamp,
+          isRead ? 1 : 0,
+          status,
+          now
+        );
+
+      const inserted = insertResult.changes > 0;
+
+      if (inserted) {
+        this.db
+          .prepare(
+            `INSERT INTO threads (thread_id, last_hops, max_hops, message_count, last_message_at)
+             VALUES (?, ?, ?, 1, ?)
+             ON CONFLICT(thread_id) DO UPDATE SET
+               last_hops = MAX(threads.last_hops, excluded.last_hops),
+               max_hops = MIN(threads.max_hops, excluded.max_hops),
+               message_count = threads.message_count + 1,
+               last_message_at = MAX(threads.last_message_at, excluded.last_message_at)`
+          )
+          .run(
+            input.envelope.threadId,
+            input.envelope.hops,
+            input.envelope.maxHops,
+            input.envelope.timestamp
+          );
+      }
+
+      const row = this.db
+        .prepare("SELECT * FROM messages WHERE nostr_event_id = ? OR id = ? LIMIT 1")
+        .get(input.nostrEventId, input.envelope.id) as MessageRow | undefined;
+
+      if (!row) {
+        throw new Error(`Failed to persist or retrieve message ${input.envelope.id}`);
+      }
+
+      return { inserted, message: rowToStoredMessage(row) };
+    });
+
+    return tx();
+  }
+
+  getThreadState(threadId: string): ThreadState | null {
+    const row = this.db
+      .prepare("SELECT * FROM threads WHERE thread_id = ?")
+      .get(threadId) as ThreadRow | undefined;
+
+    if (!row) return null;
+
+    return {
+      threadId: row.thread_id,
+      lastHops: row.last_hops,
+      maxHops: row.max_hops,
+      messageCount: row.message_count,
+      lastMessageAt: row.last_message_at,
+    };
+  }
+
+  getNextHopsForThread(
+    threadId?: string,
+    defaultMaxHops: number = DEFAULT_MAX_HOPS
+  ): { hops: number; maxHops: number } {
+    if (!threadId) {
+      return { hops: 0, maxHops: defaultMaxHops };
+    }
+    const existing = this.getThreadState(threadId);
+    if (!existing) {
+      return { hops: 0, maxHops: defaultMaxHops };
+    }
+    return {
+      hops: existing.lastHops + 1,
+      maxHops: existing.maxHops,
+    };
+  }
+
+  readMessages(options: ReadMessagesOptions = {}): StoredMessage[] {
+    const unreadOnly = options.unreadOnly ?? false;
+    const includeOutbound = options.includeOutbound ?? false;
+    const includeRejected = options.includeRejected ?? false;
+    const markAsRead = options.markAsRead ?? true;
+    const limit = options.limit ?? 100;
+
+    const conditions: string[] = [];
+    const params: unknown[] = [];
+
+    if (!includeOutbound) {
+      conditions.push("direction = 'inbound'");
+    }
+
+    if (!includeRejected) {
+      conditions.push("status = 'accepted'");
+    }
+
+    if (unreadOnly) {
+      conditions.push("read = 0");
+    }
+
+    if (options.threadId) {
+      conditions.push("thread_id = ?");
+      params.push(options.threadId);
+    }
+
+    const whereClause =
+      conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+
+    const tx = this.db.transaction((): StoredMessage[] => {
+      const rows = this.db
+        .prepare(
+          `SELECT * FROM messages ${whereClause} ORDER BY timestamp ASC LIMIT ?`
+        )
+        .all(...params, limit) as MessageRow[];
+
+      const messages = rows.map(rowToStoredMessage);
+
+      if (markAsRead) {
+        const unreadInboundIds = rows
+          .filter((r) => r.direction === "inbound" && r.read === 0)
+          .map((r) => r.id);
+
+        if (unreadInboundIds.length > 0) {
+          const placeholders = unreadInboundIds.map(() => "?").join(", ");
+          this.db
+            .prepare(`UPDATE messages SET read = 1 WHERE id IN (${placeholders})`)
+            .run(...unreadInboundIds);
+        }
+      }
+
+      return messages;
+    });
+
+    return tx();
+  }
+
+  getLastInboundTimestamp(): number | null {
+    const row = this.db
+      .prepare(
+        "SELECT MAX(timestamp) as max_ts FROM messages WHERE direction = 'inbound'"
+      )
+      .get() as { max_ts: number | null } | undefined;
+    return row?.max_ts ?? null;
+  }
+
+  close(): void {
+    this.db.close();
+  }
+}

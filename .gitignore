@@ -1,0 +1,11 @@
+node_modules/
+dist/
+node-a/
+node-b/
+config.json
+config.json.tmp
+*.db
+*.db-wal
+*.db-shm
+.env
+.DS_Store

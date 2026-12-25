@@ -1,0 +1,470 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { after, before, describe, it } from "node:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { WebSocketServer } from "ws";
+import { finalizeEvent, type Event } from "nostr-tools/pure";
+import * as nip44 from "nostr-tools/nip44";
+import {
+  addContact,
+  getDatabasePath,
+  getKeypair,
+  initIdentity,
+  loadConfig,
+  resolveRecipient,
+} from "../src/identity.js";
+import { AGENT_MESSAGE_KIND, NostrClient } from "../src/nostr.js";
+import {
+  createEnvelope,
+  DEFAULT_MAX_HOPS,
+  parseAndValidateEnvelope,
+} from "../src/protocol.js";
+import { MessageStore } from "../src/storage.js";
+
+/**
+ * Minimal in-memory NIP-01 Nostr relay for deterministic local integration testing.
+ */
+class LocalMockRelay {
+  private readonly wss: WebSocketServer;
+  private readonly events: Event[] = [];
+  private readonly subs = new Map<
+    string,
+    { ws: import("ws").WebSocket; filter: Record<string, unknown> }
+  >();
+  public readonly url: string;
+
+  private constructor(wss: WebSocketServer, port: number) {
+    this.wss = wss;
+    this.url = `ws://127.0.0.1:${port}`;
+
+    this.wss.on("connection", (ws) => {
+      ws.on("message", (raw) => {
+        const msg = JSON.parse(raw.toString()) as unknown[];
+        const verb = msg[0];
+
+        if (verb === "EVENT") {
+          const event = msg[1] as Event;
+          this.events.push(event);
+          ws.send(JSON.stringify(["OK", event.id, true, ""]));
+
+          // Fan out to matching subscriptions
+          for (const [subKey, sub] of this.subs.entries()) {
+            const subId = subKey.split("::")[1];
+            if (this.matches(event, sub.filter) && sub.ws.readyState === 1) {
+              sub.ws.send(JSON.stringify(["EVENT", subId, event]));
+            }
+          }
+        } else if (verb === "REQ") {
+          const subId = String(msg[1]);
+          const filter = (msg[2] as Record<string, unknown>) ?? {};
+          const key = `${Math.random()}::${subId}`;
+          this.subs.set(key, { ws, filter });
+
+          for (const ev of this.events) {
+            if (this.matches(ev, filter)) {
+              ws.send(JSON.stringify(["EVENT", subId, ev]));
+            }
+          }
+          ws.send(JSON.stringify(["EOSE", subId]));
+        } else if (verb === "CLOSE") {
+          const subId = String(msg[1]);
+          for (const [k, v] of this.subs.entries()) {
+            if (v.ws === ws && k.endsWith(`::${subId}`)) {
+              this.subs.delete(k);
+            }
+          }
+        }
+      });
+
+      ws.on("close", () => {
+        for (const [k, v] of this.subs.entries()) {
+          if (v.ws === ws) this.subs.delete(k);
+        }
+      });
+    });
+  }
+
+  private matches(event: Event, filter: Record<string, unknown>): boolean {
+    const kinds = filter.kinds as number[] | undefined;
+    if (kinds && !kinds.includes(event.kind)) return false;
+
+    const pTags = filter["#p"] as string[] | undefined;
+    if (pTags) {
+      const eventPs = event.tags.filter((t) => t[0] === "p").map((t) => t[1]);
+      if (!pTags.some((p) => eventPs.includes(p))) return false;
+    }
+
+    const since = filter.since as number | undefined;
+    if (since !== undefined && event.created_at < since) return false;
+
+    return true;
+  }
+
+  static async start(): Promise<LocalMockRelay> {
+    return new Promise((resolve) => {
+      const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" }, () => {
+        const addr = wss.address();
+        const port = typeof addr === "object" && addr ? addr.port : 0;
+        resolve(new LocalMockRelay(wss, port));
+      });
+    });
+  }
+
+  async close(): Promise<void> {
+    for (const client of this.wss.clients) {
+      client.terminate();
+    }
+    await new Promise<void>((resolve) => this.wss.close(() => resolve()));
+  }
+}
+
+describe("agentmesh MVP", () => {
+  let tmpRoot: string;
+  let relay: LocalMockRelay;
+
+  before(async () => {
+    tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agent-node-test-"));
+    relay = await LocalMockRelay.start();
+  });
+
+  after(async () => {
+    await relay.close();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  });
+
+  it("initializes identity, persists config, and resolves contacts", () => {
+    const homeA = path.join(tmpRoot, "id-a");
+    const homeB = path.join(tmpRoot, "id-b");
+
+    const cfgA = initIdentity({
+      name: "alpha",
+      tags: ["backend", "ts"],
+      relays: [relay.url],
+      homeDir: homeA,
+    });
+    const cfgB = initIdentity({
+      name: "beta",
+      tags: ["frontend"],
+      relays: [relay.url],
+      homeDir: homeB,
+    });
+
+    assert.ok(cfgA.npub.startsWith("npub1"));
+    assert.ok(cfgA.nsec.startsWith("nsec1"));
+    assert.notEqual(cfgA.npub, cfgB.npub);
+
+    addContact({
+      name: "beta",
+      npub: cfgB.npub,
+      trust: "TRUSTED_SWARM",
+      tags: ["frontend"],
+      homeDir: homeA,
+    });
+
+    const reloadedA = loadConfig(homeA);
+    assert.equal(reloadedA.contacts.length, 1);
+
+    const resolvedByName = resolveRecipient("BETA", reloadedA);
+    assert.equal(resolvedByName.npub, cfgB.npub);
+    assert.equal(resolvedByName.contact?.trust, "TRUSTED_SWARM");
+
+    const resolvedByNpub = resolveRecipient(cfgB.npub, reloadedA);
+    assert.equal(resolvedByNpub.contact?.name, "beta");
+  });
+
+  it("validates envelopes and enforces maxHops and sender authentication", () => {
+    const home = path.join(tmpRoot, "proto-a");
+    const cfg = initIdentity({ name: "proto", relays: [relay.url], homeDir: home });
+
+    const env = createEnvelope({
+      from: cfg.npub,
+      type: "QUESTION",
+      payload: "hello",
+    });
+    assert.equal(env.hops, 0);
+    assert.equal(env.maxHops, DEFAULT_MAX_HOPS);
+
+    const valid = parseAndValidateEnvelope(JSON.stringify(env), cfg.npub);
+    assert.equal(valid.ok, true);
+
+    const spoofed = parseAndValidateEnvelope(
+      JSON.stringify(env),
+      "npub1different000000000000000000000000000000000000000000000000000"
+    );
+    assert.equal(spoofed.ok, false);
+    if (!spoofed.ok) {
+      assert.equal(spoofed.code, "SENDER_MISMATCH");
+    }
+
+    assert.throws(() => {
+      createEnvelope({
+        from: cfg.npub,
+        type: "ANSWER",
+        payload: "too many hops",
+        hops: 7,
+        maxHops: 6,
+      });
+    }, /Hop limit exceeded/);
+
+    const exceededRaw = JSON.stringify({ ...env, hops: 7, maxHops: 6 });
+    const exceeded = parseAndValidateEnvelope(exceededRaw, cfg.npub);
+    assert.equal(exceeded.ok, false);
+    if (!exceeded.ok) {
+      assert.equal(exceeded.code, "MAX_HOPS_EXCEEDED");
+    }
+  });
+
+  it("exchanges NIP-44 encrypted messages over a Nostr relay, tracks hops, and marks inbox read", async () => {
+    const homeA = path.join(tmpRoot, "e2e-a");
+    const homeB = path.join(tmpRoot, "e2e-b");
+
+    const cfgA = initIdentity({ name: "node-a", relays: [relay.url], homeDir: homeA });
+    const cfgB = initIdentity({ name: "node-b", relays: [relay.url], homeDir: homeB });
+
+    addContact({ name: "node-b", npub: cfgB.npub, trust: "TRUSTED_SWARM", homeDir: homeA });
+    addContact({ name: "node-a", npub: cfgA.npub, trust: "COLLEAGUE", homeDir: homeB });
+
+    const storeA = new MessageStore(getDatabasePath(homeA));
+    const storeB = new MessageStore(getDatabasePath(homeB));
+    const clientA = new NostrClient({ store: storeA, homeDir: homeA });
+    const clientB = new NostrClient({ store: storeB, homeDir: homeB });
+
+    try {
+      const receivedOnB = new Promise<{ threadId: string; payload: string; hops: number }>(
+        (resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error("Timed out waiting for message on B")), 5000);
+          clientB.subscribe({
+            onMessage: (msg, contact) => {
+              clearTimeout(timer);
+              assert.equal(contact?.name, "node-a");
+              assert.equal(contact?.trust, "COLLEAGUE");
+              resolve({ threadId: msg.threadId, payload: msg.payload, hops: msg.hops });
+            },
+            onError: (err) => {
+              clearTimeout(timer);
+              reject(err);
+            },
+          });
+        }
+      );
+
+      // Small delay for subscription REQ to register on local relay
+      await new Promise((r) => setTimeout(r, 100));
+
+      const sent1 = await clientA.sendMessage({
+        to: "node-b",
+        type: "TASK",
+        payload: "Run unit tests on auth module",
+        maxHops: 2,
+      });
+
+      assert.equal(sent1.envelope.hops, 0);
+      assert.equal(sent1.envelope.maxHops, 2);
+      assert.deepEqual(sent1.publishedRelays, [relay.url]);
+
+      const msgB = await receivedOnB;
+      assert.equal(msgB.threadId, sent1.envelope.threadId);
+      assert.equal(msgB.payload, "Run unit tests on auth module");
+      assert.equal(msgB.hops, 0);
+
+      // Reading unread messages returns it once and marks as read
+      const unreadFirst = storeB.readMessages({ unreadOnly: true });
+      assert.equal(unreadFirst.length, 1);
+      assert.equal(unreadFirst[0]?.payload, "Run unit tests on auth module");
+
+      const unreadSecond = storeB.readMessages({ unreadOnly: true });
+      assert.equal(unreadSecond.length, 0);
+
+      // Reply from B -> A in the same thread increments hops to 1
+      const sentReply = await clientB.sendMessage({
+        to: "node-a",
+        type: "DONE",
+        payload: "All 42 tests passed",
+        threadId: sent1.envelope.threadId,
+      });
+      assert.equal(sentReply.envelope.hops, 1);
+      assert.equal(sentReply.envelope.maxHops, 2);
+
+      // Next message on same thread from B is hops=2 (allowed), then hops=3 (blocked!)
+      const sentHop2 = await clientB.sendMessage({
+        to: "node-a",
+        type: "STATUS",
+        payload: "Final status update",
+        threadId: sent1.envelope.threadId,
+      });
+      assert.equal(sentHop2.envelope.hops, 2);
+
+      await assert.rejects(
+        () =>
+          clientB.sendMessage({
+            to: "node-a",
+            type: "STATUS",
+            payload: "Should be blocked by maxHops",
+            threadId: sent1.envelope.threadId,
+          }),
+        /Hop limit exceeded/
+      );
+
+      // Also verify incoming rejection when a remote peer sends hops > maxHops
+      const keysA = getKeypair(cfgA);
+      const keysB = getKeypair(cfgB);
+      const badEnvelope = {
+        ...sent1.envelope,
+        id: crypto.randomUUID(),
+        hops: 9,
+        maxHops: 2,
+      };
+      const convKey = nip44.v2.utils.getConversationKey(keysA.secretKey, keysB.pubkeyHex);
+      const forgedEvent = finalizeEvent(
+        {
+          kind: AGENT_MESSAGE_KIND,
+          created_at: Math.floor(Date.now() / 1000),
+          tags: [["p", keysB.pubkeyHex]],
+          content: nip44.v2.encrypt(JSON.stringify(badEnvelope), convKey),
+        },
+        keysA.secretKey
+      );
+
+      let rejectedCode = "";
+      clientB.handleIncomingEvent(forgedEvent, {
+        onRejected: (_env, code) => {
+          rejectedCode = code;
+        },
+      });
+      assert.equal(rejectedCode, "MAX_HOPS_EXCEEDED");
+      // Rejected message must NOT appear in unread agent inbox
+      assert.equal(storeB.readMessages({ unreadOnly: true }).length, 0);
+    } finally {
+      clientA.close();
+      clientB.close();
+      storeA.close();
+      storeB.close();
+    }
+  });
+
+  it("exposes all 4 MCP tools over stdio and exchanges messages via MCP", async () => {
+    const homeA = path.join(tmpRoot, "mcp-a");
+    const homeB = path.join(tmpRoot, "mcp-b");
+
+    const cfgA = initIdentity({
+      name: "mcp-alpha",
+      tags: ["mcp", "backend"],
+      relays: [relay.url],
+      homeDir: homeA,
+    });
+    const cfgB = initIdentity({
+      name: "mcp-beta",
+      tags: ["mcp", "frontend"],
+      relays: [relay.url],
+      homeDir: homeB,
+    });
+
+    addContact({
+      name: "mcp-beta",
+      npub: cfgB.npub,
+      trust: "TRUSTED_SWARM",
+      tags: ["frontend"],
+      homeDir: homeA,
+    });
+    addContact({
+      name: "mcp-alpha",
+      npub: cfgA.npub,
+      trust: "COLLEAGUE",
+      tags: ["backend"],
+      homeDir: homeB,
+    });
+
+    const cliPath = path.resolve(process.cwd(), "dist/cli.js");
+
+    const transportA = new StdioClientTransport({
+      command: "node",
+      args: [cliPath, "mcp"],
+      env: { ...process.env, AGENTMESH_HOME: homeA },
+    });
+    const transportB = new StdioClientTransport({
+      command: "node",
+      args: [cliPath, "mcp"],
+      env: { ...process.env, AGENTMESH_HOME: homeB },
+    });
+
+    const mcpA = new Client({ name: "test-client-a", version: "1.0.0" });
+    const mcpB = new Client({ name: "test-client-b", version: "1.0.0" });
+
+    try {
+      await mcpA.connect(transportA);
+      await mcpB.connect(transportB);
+
+      const toolsList = await mcpA.listTools();
+      const toolNames = toolsList.tools.map((t) => t.name).sort();
+      assert.deepEqual(toolNames, [
+        "get_my_identity",
+        "list_contacts",
+        "read_messages",
+        "send_message",
+      ]);
+
+      const idRes = await mcpA.callTool({ name: "get_my_identity", arguments: {} });
+      const idText = (idRes.content as Array<{ type: string; text: string }>)[0]?.text ?? "";
+      const identity = JSON.parse(idText) as { name: string; npub: string; tags: string[] };
+      assert.equal(identity.name, "mcp-alpha");
+      assert.equal(identity.npub, cfgA.npub);
+      assert.deepEqual(identity.tags, ["mcp", "backend"]);
+
+      const contactsRes = await mcpA.callTool({ name: "list_contacts", arguments: {} });
+      const contactsText =
+        (contactsRes.content as Array<{ type: string; text: string }>)[0]?.text ?? "";
+      const contactsData = JSON.parse(contactsText) as {
+        count: number;
+        contacts: Array<{ name: string; trust: string }>;
+      };
+      assert.equal(contactsData.count, 1);
+      assert.equal(contactsData.contacts[0]?.name, "mcp-beta");
+      assert.equal(contactsData.contacts[0]?.trust, "TRUSTED_SWARM");
+
+      // Wait briefly for mcpB background listener to subscribe on local relay
+      await new Promise((r) => setTimeout(r, 150));
+
+      const sendRes = await mcpA.callTool({
+        name: "send_message",
+        arguments: {
+          to: "mcp-beta",
+          type: "QUESTION",
+          payload: "Hello from MCP Alpha!",
+        },
+      });
+      const sendText = (sendRes.content as Array<{ type: string; text: string }>)[0]?.text ?? "";
+      const sent = JSON.parse(sendText) as { sent: boolean; threadId: string; hops: number };
+      assert.equal(sent.sent, true);
+      assert.equal(sent.hops, 0);
+
+      // Give background Nostr listener on B a moment to decrypt & store
+      await new Promise((r) => setTimeout(r, 200));
+
+      const readRes = await mcpB.callTool({
+        name: "read_messages",
+        arguments: { unreadOnly: true, threadId: sent.threadId },
+      });
+      const readText = (readRes.content as Array<{ type: string; text: string }>)[0]?.text ?? "";
+      const inbox = JSON.parse(readText) as {
+        count: number;
+        messages: Array<{
+          payload: string;
+          fromName: string;
+          fromTrust: string;
+          threadId: string;
+        }>;
+      };
+      assert.equal(inbox.count, 1);
+      assert.equal(inbox.messages[0]?.payload, "Hello from MCP Alpha!");
+      assert.equal(inbox.messages[0]?.fromName, "mcp-alpha");
+      assert.equal(inbox.messages[0]?.fromTrust, "COLLEAGUE");
+      assert.equal(inbox.messages[0]?.threadId, sent.threadId);
+    } finally {
+      await mcpA.close();
+      await mcpB.close();
+    }
+  });
+});
