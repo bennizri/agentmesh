@@ -31,8 +31,26 @@ import {
 } from "./security.js";
 import { MessageStore, type StoredMessage } from "./storage.js";
 
+/**
+ * Wrap `ws` with a default 'error' listener so Node.js never crashes with an
+ * unhandled EventEmitter error if nostr-tools times out and closes a CONNECTING
+ * socket for an unreachable relay.
+ */
+class SafeWebSocket extends WebSocket {
+  constructor(
+    address: string | URL,
+    protocols?: string | string[],
+    options?: WebSocket.ClientOptions
+  ) {
+    super(address, protocols, options);
+    this.on("error", () => {
+      // Handled via nostr-tools' own onerror / timeout promises
+    });
+  }
+}
+
 // Ensure WebSocket is available to nostr-tools in Node.js environments
-useWebSocketImplementation(WebSocket);
+useWebSocketImplementation(SafeWebSocket);
 
 /**
  * Regular Nostr event kind (1000 <= kind < 10000) stored by relays and
