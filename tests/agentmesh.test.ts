@@ -506,6 +506,61 @@ describe("agentmesh MVP", () => {
     }
   });
 
+  it("does not auto-answer questions older than 24 hours in the UI app", async () => {
+    const homeAsker = path.join(tmpRoot, "age-asker");
+    const homeApp = path.join(tmpRoot, "age-app");
+    const asker = initIdentity({ name: "asker", relays: [relay.url], homeDir: homeAsker });
+    const app = initIdentity({ name: "app", relays: [relay.url], homeDir: homeApp });
+    addContact({ name: "asker", npub: asker.npub, trust: "COLLEAGUE", homeDir: homeApp });
+    addContact({ name: "app", npub: app.npub, trust: "COLLEAGUE", homeDir: homeAsker });
+
+    const askerStore = new MessageStore(getDatabasePath(homeAsker));
+    const askerClient = new NostrClient({ store: askerStore, homeDir: homeAsker });
+    const askHoursAgo = async (hours: number, payload: string): Promise<void> => {
+      const realNow = Date.now;
+      Date.now = () => realNow() - hours * 3_600_000;
+      let prepared;
+      try {
+        prepared = askerClient.prepareSignedMessage({ to: "app", type: "QUESTION", payload });
+      } finally {
+        Date.now = realNow;
+      }
+      await askerClient.publishPreparedMessage(prepared, 2_000);
+    };
+
+    // An earlier message makes the app ask the relay for everything since then.
+    await askHoursAgo(30, "seen before");
+    const appStore = new MessageStore(getDatabasePath(homeApp));
+    const appClient = new NostrClient({ store: appStore, homeDir: homeApp });
+    await appClient.syncNow({ maxWaitMs: 1_000, sinceSeconds: 0 });
+    appClient.close();
+    appStore.close();
+    await askHoursAgo(25, "too old");
+    await askHoursAgo(1, "recent");
+
+    const appConfig = loadConfig(homeApp);
+    appConfig.security.autopilotEnabled = true;
+    saveConfig(appConfig, homeApp);
+    const answered: string[] = [];
+    const ui = await startUiServer({
+      homeDir: homeApp,
+      port: 0,
+      openBrowser: false,
+      autopilotResponder: async (ctx) => {
+        answered.push(ctx.message.payload);
+        return "ok";
+      },
+    });
+    try {
+      await new Promise((r) => setTimeout(r, 1_000));
+      assert.deepEqual(answered, ["recent"]);
+    } finally {
+      await ui.close();
+      askerClient.close();
+      askerStore.close();
+    }
+  });
+
   it("supports provider-agnostic autopilot via OpenAI-compatible HTTP API and custom command", async () => {
     // 1. Mock local OpenAI-compatible HTTP server (like Ollama / OpenAI / OpenRouter)
     let capturedModel = "";

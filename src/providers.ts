@@ -1,5 +1,4 @@
-import { execFile, spawn } from "node:child_process";
-import fs from "node:fs";
+import { spawn } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import type {
@@ -10,65 +9,39 @@ import type {
   AutopilotResponder,
   AutopilotResponderContext,
 } from "./autopilot.js";
+import {
+  createClaudeCliResponder,
+  createCodexCliResponder,
+  createGeminiCliResponder,
+} from "./cli-responders.js";
+import { findExecutableOnPath } from "./executables.js";
 
-function findExecutableOnPath(
-  name: string,
-  extraCandidates: Array<string | undefined> = []
-): string | null {
-  for (const candidate of extraCandidates) {
-    if (!candidate) continue;
-    if (fs.existsSync(candidate)) {
-      try {
-        fs.accessSync(candidate, fs.constants.X_OK);
-        return candidate;
-      } catch {
-        // continue
-      }
-    }
+export {
+  createClaudeCliResponder,
+  createCodexCliResponder,
+  createGeminiCliResponder,
+} from "./cli-responders.js";
+export { resolveClaudeBinary, resolveCodexBinary, resolveGeminiBinary } from "./executables.js";
+
+/** Codex and Gemini cannot limit reads to one folder the way Claude can, so they never get tools. */
+export function supportsReadOnlyTools(kind: AutopilotProviderKind): boolean {
+  return kind === "claude" || kind === "custom";
+}
+
+/** What a peer's message can reach, printed when autopilot starts. */
+export function describeProviderAccess(kind: AutopilotProviderKind): string {
+  switch (kind) {
+    case "claude":
+      return "0 MCP servers | 0 user settings | COLLEAGUE=0 tools";
+    case "codex":
+      return "0 MCP servers | no file, command or web access | your global AGENTS.md is still sent to the model";
+    case "gemini":
+      return "0 MCP servers | no file, command or web access | your global GEMINI.md is still sent to the model";
+    case "openai":
+      return "0 tools (plain API call)";
+    case "custom":
+      return "NOT restricted by agentmesh: your command decides what it can access";
   }
-
-  const dirs = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
-  for (const dir of dirs) {
-    const full = path.join(dir, name);
-    try {
-      fs.accessSync(full, fs.constants.X_OK);
-      if (fs.statSync(full).isFile()) return full;
-    } catch {
-      // continue
-    }
-  }
-  return null;
-}
-
-export function resolveClaudeBinary(): string {
-  return (
-    findExecutableOnPath("claude", [
-      process.env.AGENTMESH_CLAUDE_BIN,
-      path.join(os.homedir(), ".local", "bin", "claude"),
-      "/usr/local/bin/claude",
-      "/opt/homebrew/bin/claude",
-    ]) ?? "claude"
-  );
-}
-
-export function resolveCodexBinary(): string {
-  return (
-    findExecutableOnPath("codex", [
-      process.env.AGENTMESH_CODEX_BIN,
-      "/opt/homebrew/bin/codex",
-      "/usr/local/bin/codex",
-    ]) ?? "codex"
-  );
-}
-
-export function resolveGeminiBinary(): string {
-  return (
-    findExecutableOnPath("gemini", [
-      process.env.AGENTMESH_GEMINI_BIN,
-      "/opt/homebrew/bin/gemini",
-      "/usr/local/bin/gemini",
-    ]) ?? "gemini"
-  );
 }
 
 export interface ProviderDetection {
@@ -140,155 +113,6 @@ export function detectAvailableProviders(
       detail: config?.customCommand ?? "Configure custom executable path",
     },
   ];
-}
-
-export function createClaudeCliResponder(options?: {
-  model?: string;
-  timeoutMs?: number;
-}): AutopilotResponder {
-  const claudeBin = resolveClaudeBinary();
-  const timeoutMs = options?.timeoutMs ?? 90_000;
-
-  return async (ctx: AutopilotResponderContext): Promise<string> => {
-    const toolsArg = ctx.allowReadOnlyTools ? "Read,Glob,Grep" : "";
-    const args: string[] = [
-      "-p",
-      "--no-session-persistence",
-      "--tools",
-      toolsArg,
-      "--strict-mcp-config",
-      "--mcp-config",
-      '{"mcpServers":{}}',
-      "--setting-sources",
-      "",
-      "--disable-slash-commands",
-      "--system-prompt",
-      ctx.systemPrompt,
-    ];
-
-    if (options?.model) {
-      args.push("--model", options.model);
-    }
-
-    args.push(ctx.userPrompt);
-
-    return new Promise<string>((resolve, reject) => {
-      execFile(
-        claudeBin,
-        args,
-        {
-          cwd: ctx.allowReadOnlyTools ? process.cwd() : os.tmpdir(),
-          timeout: timeoutMs,
-          maxBuffer: 2 * 1024 * 1024,
-          env: {
-            ...process.env,
-            CLAUDECODE: "",
-          },
-        },
-        (err, stdout, stderr) => {
-          if (err) {
-            const detail = stderr?.trim() || err.message;
-            reject(new Error(`Claude CLI autopilot failed: ${detail}`));
-            return;
-          }
-          const reply = stdout.trim();
-          if (!reply) {
-            reject(new Error("Claude CLI returned an empty response."));
-            return;
-          }
-          resolve(reply);
-        }
-      );
-    });
-  };
-}
-
-export function createCodexCliResponder(options?: {
-  model?: string;
-  timeoutMs?: number;
-}): AutopilotResponder {
-  const codexBin = resolveCodexBinary();
-  const timeoutMs = options?.timeoutMs ?? 90_000;
-
-  return async (ctx: AutopilotResponderContext): Promise<string> => {
-    const combinedPrompt = `${ctx.systemPrompt}\n\n${ctx.userPrompt}`;
-    const args: string[] = [
-      "exec",
-      "--sandbox",
-      "read-only",
-      "--skip-git-repo-check",
-    ];
-    if (options?.model) {
-      args.push("-m", options.model);
-    }
-    args.push(combinedPrompt);
-
-    return new Promise<string>((resolve, reject) => {
-      execFile(
-        codexBin,
-        args,
-        {
-          cwd: ctx.allowReadOnlyTools ? process.cwd() : os.tmpdir(),
-          timeout: timeoutMs,
-          maxBuffer: 2 * 1024 * 1024,
-        },
-        (err, stdout, stderr) => {
-          if (err) {
-            const detail = stderr?.trim() || err.message;
-            reject(new Error(`Codex CLI autopilot failed: ${detail}`));
-            return;
-          }
-          const reply = stdout.trim();
-          if (!reply) {
-            reject(new Error("Codex CLI returned an empty response."));
-            return;
-          }
-          resolve(reply);
-        }
-      );
-    });
-  };
-}
-
-export function createGeminiCliResponder(options?: {
-  model?: string;
-  timeoutMs?: number;
-}): AutopilotResponder {
-  const geminiBin = resolveGeminiBinary();
-  const timeoutMs = options?.timeoutMs ?? 90_000;
-
-  return async (ctx: AutopilotResponderContext): Promise<string> => {
-    const combinedPrompt = `${ctx.systemPrompt}\n\n${ctx.userPrompt}`;
-    const args: string[] = ["-p", combinedPrompt];
-    if (options?.model) {
-      args.push("-m", options.model);
-    }
-
-    return new Promise<string>((resolve, reject) => {
-      execFile(
-        geminiBin,
-        args,
-        {
-          cwd: ctx.allowReadOnlyTools ? process.cwd() : os.tmpdir(),
-          timeout: timeoutMs,
-          maxBuffer: 2 * 1024 * 1024,
-        },
-        (err, stdout, stderr) => {
-          if (err) {
-            const detail = stderr?.trim() || err.message;
-            reject(new Error(`Gemini CLI autopilot failed: ${detail}`));
-            return;
-          }
-          const reply = stdout.trim();
-          if (!reply) {
-            reject(new Error("Gemini CLI returned an empty response."));
-            return;
-          }
-          resolve(reply);
-        }
-      );
-    });
-  };
 }
 
 export function createOpenAiCompatibleResponder(options?: {

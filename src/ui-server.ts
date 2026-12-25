@@ -17,7 +17,11 @@ function getJsQrScript(): string {
   }
   return cachedJsQrScript;
 }
-import { AutopilotEngine, type AutopilotResponder } from "./autopilot.js";
+import {
+  AutopilotEngine,
+  isRecentEnoughToAnswer,
+  type AutopilotResponder,
+} from "./autopilot.js";
 import {
   addContact,
   getConfigPath,
@@ -202,7 +206,7 @@ export async function startUiServer(
           sound: false,
         });
       }
-      if (nostr.refreshConfig().security.autopilotEnabled) {
+      if (nostr.refreshConfig().security.autopilotEnabled && isRecentEnoughToAnswer(msg)) {
         autopilot.enqueue(msg, contact);
       }
     },
