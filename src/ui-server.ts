@@ -56,6 +56,7 @@ import {
 import { approveAndRelay } from "./approvals.js";
 import { maskRelayUrl } from "./relay-validate.js";
 import { MessageStore, type StoredMessage } from "./storage.js";
+import { listBoardTasks } from "./ui/board-tasks.js";
 import { renderAppHtml } from "./ui-template.js";
 
 export interface UiServerOptions {
@@ -347,7 +348,7 @@ export async function startUiServer(
       })),
       security: latest.security,
       health: store.getHealthSummary(),
-      tasks: store.listTasks({ limit: 50 }).map((t) => ({
+      tasks: listBoardTasks(store).map((t) => ({
         ...t,
         creatorName:
           t.creatorNpub === latest.npub

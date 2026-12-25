@@ -1674,9 +1674,9 @@ describe("agentmesh MVP", () => {
       assert.equal(rootRes.headers.get("x-frame-options"), "DENY");
       assert.ok(rootRes.headers.get("content-security-policy")?.includes("frame-ancestors 'none'"));
       const rootHtml = await rootRes.text();
-      assert.ok(rootHtml.includes("swarmWorkspace"));
-      assert.ok(rootHtml.includes("kanbanOpenList"));
-      assert.ok(rootHtml.includes("appDialogModal"));
+      assert.ok(rootHtml.includes("boardView"));
+      assert.ok(rootHtml.includes("columnCardsOPEN"));
+      assert.ok(rootHtml.includes("confirmModal"));
       assert.equal(/\b(confirm|prompt)\(/.test(rootHtml), false);
 
       // Cross-origin API request rejected even with valid token
