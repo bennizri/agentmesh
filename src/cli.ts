@@ -291,7 +291,7 @@ program
 
       console.log(`AgentMesh Autopilot running for "${config.name}" (${config.npub})`);
       console.log(`Relays:   ${config.relays.join(", ")}`);
-      console.log(`Security: COLLEAGUE=zero-tools + TASK quarantined | Outbound DLP=ON | maxHops enforced`);
+      console.log(`Security: 0 MCP servers | 0 user settings | COLLEAGUE=0 tools + TASK quarantined | DLP=ON | maxHops enforced`);
       console.log("Waiting for incoming messages... (Press Ctrl+C to stop)\n");
 
       const handlers = {
@@ -315,21 +315,29 @@ program
         },
       };
 
-      // Sync missed messages first, then optionally catch up existing unread questions
+      const startedAt = Date.now();
       await nostr.syncNow({ maxWaitMs: 3_000, handlers });
 
-      if (opts.catchup) {
-        const unread = store.readMessages({ unreadOnly: true, markAsRead: false });
-        for (const msg of unread) {
-          const contact = findContactByNpub(msg.fromNpub, nostr.refreshConfig());
-          autopilot.enqueue(msg, contact);
+      // Poll SQLite every 1.5s so messages stored first by sibling processes
+      // (`agentmesh mcp` / `agentmesh ui`) are STILL picked up cleanly and once.
+      autopilot.startPolling({
+        intervalMs: 1_500,
+        sinceTimestamp: opts.catchup ? 0 : startedAt - 5_000,
+      });
+
+      const relayCatchup = setInterval(() => {
+        if (nostr.refreshConfig().security.connectionEnabled) {
+          void nostr.syncNow({ maxWaitMs: 2_500, handlers }).catch(() => {});
         }
-      }
+      }, 15_000);
+      relayCatchup.unref();
 
       nostr.subscribe(handlers);
 
       const shutdown = () => {
         console.log("\nShutting down AgentMesh Autopilot...");
+        autopilot.stopPolling();
+        clearInterval(relayCatchup);
         nostr.close();
         store.close();
         process.exit(0);

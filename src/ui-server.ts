@@ -234,6 +234,10 @@ export async function startUiServer(
     nostr.subscribe(subscribeHandlers);
   }
 
+  if (config.security.autopilotEnabled) {
+    autopilot.startPolling({ intervalMs: 1_500, sinceTimestamp: Date.now() - 5_000 });
+  }
+
   // Periodic background relay catch-up in case a public relay silently drops
   // an idle WebSocket subscription without emitting close.
   const relayCatchup = setInterval(() => {
@@ -398,6 +402,11 @@ export async function startUiServer(
         }
         setAutopilotEnabled(body.enabled, homeDir);
         nostr.refreshConfig();
+        if (body.enabled) {
+          autopilot.startPolling({ intervalMs: 1_500, sinceTimestamp: Date.now() - 5_000 });
+        } else {
+          autopilot.stopPolling();
+        }
         broadcast("state_changed", { reason: "autopilot_toggled", enabled: body.enabled });
         sendJson(res, 200, buildStatePayload());
         return;
@@ -576,7 +585,7 @@ export async function startUiServer(
         const contact = nostr
           .refreshConfig()
           .contacts.find((c) => c.npub === msg.fromNpub);
-        const queued = autopilot.enqueue(msg, contact);
+        const queued = autopilot.enqueue(msg, contact, { skipDbClaim: true });
         sendJson(res, 202, { queued, messageId: msg.id });
         return;
       }
@@ -638,6 +647,7 @@ export async function startUiServer(
   const close = async () => {
     if (closed) return;
     closed = true;
+    autopilot.stopPolling();
     clearInterval(relayCatchup);
     clearInterval(syncWatcher);
     for (const client of sseClients) {

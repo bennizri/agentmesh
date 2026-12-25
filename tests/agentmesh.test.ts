@@ -547,6 +547,40 @@ describe("agentmesh MVP", () => {
       assert.equal(msgsA[2]?.type, "ANSWER");
       assert.equal(msgsA[2]?.hops, 2);
       assert.ok(msgsA[2]?.payload.includes("final schema"));
+
+      // Also verify sibling-process race fix & duplicate-reply prevention:
+      // 1) A thread that already has an outbound reply is NEVER re-claimed by autopilot
+      const storeBDirect = new MessageStore(getDatabasePath(homeB));
+      try {
+        assert.equal(storeBDirect.claimPendingAutopilotMessages().length, 0);
+
+        // 2) Simulate `agentmesh mcp` writing an inbound QUESTION directly into SQLite
+        //    (bypassing uiB's Nostr onMessage callback!) -> uiB's SQLite poller MUST pick it up once!
+        const injected = createEnvelope({
+          from: cfgA.npub,
+          type: "QUESTION",
+          payload: "Inserted by sibling MCP process",
+        });
+        storeBDirect.saveMessage({
+          envelope: injected,
+          nostrEventId: "sibling-mcp-evt-1",
+          direction: "inbound",
+          toNpub: cfgB.npub,
+          status: "accepted",
+          read: false,
+        });
+      } finally {
+        storeBDirect.close();
+      }
+
+      // Wait for uiB's 1.5s SQLite poller to claim & reply
+      await new Promise((r) => setTimeout(r, 1_900));
+      const convAAfterSibling = await apiCall(uiA, `/api/messages/${encodeURIComponent(cfgB.npub)}`);
+      const msgsAfterSibling = convAAfterSibling.body.messages as Array<{ payload: string }>;
+      assert.ok(
+        msgsAfterSibling.length >= 4,
+        `Expected uiB poller to answer sibling-inserted message, got ${msgsAfterSibling.length} messages`
+      );
     } finally {
       await uiA.close();
       await uiB.close();

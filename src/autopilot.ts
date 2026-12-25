@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { Contact, NodeConfig } from "./identity.js";
+import { findContactByNpub, type Contact, type NodeConfig } from "./identity.js";
 import type { NostrClient, SendMessageResult } from "./nostr.js";
 import type { MessageType } from "./protocol.js";
 import { frameUntrustedPayload } from "./security.js";
@@ -68,11 +68,20 @@ export function createClaudeCliResponder(options?: {
 
   return async (ctx: AutopilotResponderContext): Promise<string> => {
     const toolsArg = ctx.allowReadOnlyTools ? "Read,Glob,Grep" : "";
+    // Strict zero-MCP / zero-settings isolation: blocks ALL user MCP servers
+    // (Gmail, HubSpot, Priority, etc.), CLAUDE.md, hooks, and slash commands.
+    // Keeps normal OAuth auth working while slashing token cost by >100x.
     const args: string[] = [
       "-p",
       "--no-session-persistence",
       "--tools",
       toolsArg,
+      "--strict-mcp-config",
+      "--mcp-config",
+      '{"mcpServers":{}}',
+      "--setting-sources",
+      "",
+      "--disable-slash-commands",
       "--system-prompt",
       ctx.systemPrompt,
     ];
@@ -88,6 +97,7 @@ export function createClaudeCliResponder(options?: {
         claudeBin,
         args,
         {
+          cwd: ctx.allowReadOnlyTools ? process.cwd() : os.tmpdir(),
           timeout: timeoutMs,
           maxBuffer: 2 * 1024 * 1024,
           env: {
@@ -125,6 +135,8 @@ export class AutopilotEngine {
 
   private readonly handledIds = new Set<string>();
   private queue: Promise<void> = Promise.resolve();
+  private pollTimer: NodeJS.Timeout | null = null;
+  private pollSinceTimestamp = 0;
 
   constructor(options: AutopilotOptions) {
     this.nostr = options.nostr;
@@ -146,9 +158,20 @@ export class AutopilotEngine {
     return true;
   }
 
-  enqueue(msg: StoredMessage, senderContact?: Contact): boolean {
+  enqueue(
+    msg: StoredMessage,
+    senderContact?: Contact,
+    options?: { skipDbClaim?: boolean }
+  ): boolean {
     if (!this.shouldHandle(msg)) {
       return false;
+    }
+
+    if (!options?.skipDbClaim) {
+      const claimed = this.store.claimMessageForAutopilot(msg.id);
+      if (!claimed) {
+        return false;
+      }
     }
 
     this.handledIds.add(msg.id);
@@ -158,6 +181,48 @@ export class AutopilotEngine {
         // Keep queue alive after errors
       });
     return true;
+  }
+
+  /**
+   * Poll SQLite for unhandled inbound messages written by sibling processes
+   * (e.g. `agentmesh mcp` running inside T3/Claude Code) so no message is ever
+   * missed due to cross-process deduplication.
+   */
+  pollOnce(sinceTimestamp: number = this.pollSinceTimestamp): number {
+    const config = this.nostr.refreshConfig();
+    if (!config.security.connectionEnabled) return 0;
+
+    const claimed = this.store.claimPendingAutopilotMessages({
+      sinceTimestamp,
+      limit: 10,
+    });
+
+    let count = 0;
+    for (const msg of claimed) {
+      const contact = findContactByNpub(msg.fromNpub, config);
+      if (this.enqueue(msg, contact, { skipDbClaim: true })) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  startPolling(options?: { intervalMs?: number; sinceTimestamp?: number }): void {
+    this.stopPolling();
+    this.pollSinceTimestamp = options?.sinceTimestamp ?? 0;
+    const intervalMs = options?.intervalMs ?? 1_500;
+    this.pollOnce(this.pollSinceTimestamp);
+    this.pollTimer = setInterval(() => {
+      this.pollOnce(this.pollSinceTimestamp);
+    }, intervalMs);
+    this.pollTimer.unref();
+  }
+
+  stopPolling(): void {
+    if (this.pollTimer) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
   }
 
   async drain(): Promise<void> {

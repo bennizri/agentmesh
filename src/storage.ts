@@ -140,6 +140,7 @@ export class MessageStore {
         timestamp INTEGER NOT NULL,
         read INTEGER NOT NULL DEFAULT 0,
         status TEXT NOT NULL DEFAULT 'accepted' CHECK (status IN ('accepted', 'quarantined', 'rejected_max_hops', 'rejected_human')),
+        autopilot_handled INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL
       );
 
@@ -160,6 +161,30 @@ export class MessageStore {
       CREATE INDEX IF NOT EXISTS idx_messages_event
         ON messages (nostr_event_id);
     `);
+
+    // Safe migration for existing databases created before autopilot_handled existed
+    const cols = this.db
+      .prepare("PRAGMA table_info(messages)")
+      .all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === "autopilot_handled")) {
+      this.db.exec(
+        "ALTER TABLE messages ADD COLUMN autopilot_handled INTEGER NOT NULL DEFAULT 0;"
+      );
+      // Mark already-read inbound messages or threads with outbound replies as handled
+      this.db.exec(`
+        UPDATE messages
+        SET autopilot_handled = 1
+        WHERE direction = 'outbound'
+           OR read = 1
+           OR status != 'accepted'
+           OR EXISTS (
+             SELECT 1 FROM messages out_m
+             WHERE out_m.thread_id = messages.thread_id
+               AND out_m.direction = 'outbound'
+               AND out_m.timestamp >= messages.timestamp
+           );
+      `);
+    }
   }
 
   hasEvent(nostrEventId: string): boolean {
@@ -185,8 +210,8 @@ export class MessageStore {
           `INSERT OR IGNORE INTO messages (
             id, nostr_event_id, thread_id, direction, type,
             from_npub, to_npub, hops, max_hops, payload,
-            timestamp, read, status, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            timestamp, read, status, autopilot_handled, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           input.envelope.id,
@@ -202,12 +227,28 @@ export class MessageStore {
           input.envelope.timestamp,
           isRead ? 1 : 0,
           status,
+          input.direction === "outbound" || status !== "accepted" ? 1 : 0,
           now
         );
 
       const inserted = insertResult.changes > 0;
 
       if (inserted) {
+        // When we reply on a thread (manually, via MCP, or via autopilot),
+        // mark earlier inbound messages in that thread as handled so --catchup
+        // or sibling autopilot processes never send duplicate replies.
+        if (input.direction === "outbound") {
+          this.db
+            .prepare(
+              `UPDATE messages
+               SET autopilot_handled = 1
+               WHERE thread_id = ?
+                 AND direction = 'inbound'
+                 AND timestamp <= ?`
+            )
+            .run(input.envelope.threadId, input.envelope.timestamp);
+        }
+
         this.db
           .prepare(
             `INSERT INTO threads (thread_id, last_hops, max_hops, message_count, last_message_at)
@@ -349,6 +390,71 @@ export class MessageStore {
       .prepare("SELECT * FROM messages WHERE id = ? LIMIT 1")
       .get(id) as MessageRow | undefined;
     return row ? rowToStoredMessage(row) : null;
+  }
+
+  /**
+   * Atomically claims a single message for autopilot so two processes sharing
+   * the same SQLite DB can never reply to the same message twice.
+   */
+  claimMessageForAutopilot(id: string): boolean {
+    const res = this.db
+      .prepare(
+        `UPDATE messages
+         SET autopilot_handled = 1
+         WHERE id = ?
+           AND direction = 'inbound'
+           AND status = 'accepted'
+           AND autopilot_handled = 0`
+      )
+      .run(id);
+    return res.changes > 0;
+  }
+
+  /**
+   * Atomically claims unhandled inbound QUESTION/TASK messages from SQLite,
+   * even if they were inserted by a sibling process (e.g. `agentmesh mcp`).
+   */
+  claimPendingAutopilotMessages(options?: {
+    sinceTimestamp?: number;
+    limit?: number;
+  }): StoredMessage[] {
+    const sinceTimestamp = options?.sinceTimestamp ?? 0;
+    const limit = options?.limit ?? 10;
+
+    const tx = this.db.transaction((): StoredMessage[] => {
+      const rows = this.db
+        .prepare(
+          `SELECT * FROM messages
+           WHERE direction = 'inbound'
+             AND status = 'accepted'
+             AND autopilot_handled = 0
+             AND type IN ('QUESTION', 'TASK')
+             AND hops < max_hops
+             AND timestamp >= ?
+             AND NOT EXISTS (
+               SELECT 1 FROM messages out_m
+               WHERE out_m.thread_id = messages.thread_id
+                 AND out_m.direction = 'outbound'
+                 AND out_m.timestamp >= messages.timestamp
+             )
+           ORDER BY timestamp ASC
+           LIMIT ?`
+        )
+        .all(sinceTimestamp, limit) as MessageRow[];
+
+      if (rows.length > 0) {
+        const placeholders = rows.map(() => "?").join(", ");
+        this.db
+          .prepare(
+            `UPDATE messages SET autopilot_handled = 1 WHERE id IN (${placeholders})`
+          )
+          .run(...rows.map((r) => r.id));
+      }
+
+      return rows.map(rowToStoredMessage);
+    });
+
+    return tx();
   }
 
   getThreadMessages(threadId: string, limit: number = 12): StoredMessage[] {
