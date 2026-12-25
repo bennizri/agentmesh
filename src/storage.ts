@@ -191,6 +191,9 @@ function rowToStoredMessage(row: MessageRow): StoredMessage {
   };
 }
 
+/** Keeps the table small if a blocked contact sends a flood of messages. */
+const BLOCKED_EVENT_RETENTION_MS = 30 * 24 * 60 * 60 * 1_000;
+
 export class MessageStore {
   private readonly db: Database.Database;
 
@@ -239,6 +242,11 @@ export class MessageStore {
 
       CREATE INDEX IF NOT EXISTS idx_messages_event
         ON messages (nostr_event_id);
+
+      CREATE TABLE IF NOT EXISTS blocked_events (
+        nostr_event_id TEXT PRIMARY KEY,
+        dropped_at INTEGER NOT NULL
+      );
 
       CREATE TABLE IF NOT EXISTS autopilot_jobs (
         message_id TEXT PRIMARY KEY,
@@ -293,6 +301,24 @@ export class MessageStore {
       .prepare("SELECT 1 FROM messages WHERE nostr_event_id = ? LIMIT 1")
       .get(nostrEventId);
     return row !== undefined;
+  }
+
+  /** Remembers only the ID of an event from a blocked contact, never its content. */
+  recordBlockedEvent(nostrEventId: string, now: number = Date.now()): void {
+    this.db
+      .prepare("DELETE FROM blocked_events WHERE dropped_at < ?")
+      .run(now - BLOCKED_EVENT_RETENTION_MS);
+    this.db
+      .prepare("INSERT OR IGNORE INTO blocked_events (nostr_event_id, dropped_at) VALUES (?, ?)")
+      .run(nostrEventId, now);
+  }
+
+  isBlockedEvent(nostrEventId: string): boolean {
+    return (
+      this.db
+        .prepare("SELECT 1 FROM blocked_events WHERE nostr_event_id = ? LIMIT 1")
+        .get(nostrEventId) !== undefined
+    );
   }
 
   saveMessage(input: SaveMessageInput): {

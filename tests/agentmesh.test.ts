@@ -923,6 +923,70 @@ describe("agentmesh MVP", () => {
     }
   });
 
+  it("never delivers messages sent during a block, even after unblocking", async () => {
+    const homeReceiver = path.join(tmpRoot, "block-receiver");
+    const homeSender = path.join(tmpRoot, "block-sender");
+    const receiver = initIdentity({ name: "receiver", relays: [relay.url], homeDir: homeReceiver });
+    const sender = initIdentity({ name: "sender", relays: [relay.url], homeDir: homeSender });
+    addContact({ name: "sender", npub: sender.npub, trust: "COLLEAGUE", homeDir: homeReceiver });
+    addContact({ name: "receiver", npub: receiver.npub, trust: "COLLEAGUE", homeDir: homeSender });
+
+    const senderStore = new MessageStore(getDatabasePath(homeSender));
+    const senderClient = new NostrClient({ store: senderStore, homeDir: homeSender });
+    const receiverStore = new MessageStore(getDatabasePath(homeReceiver));
+    const pause = () => new Promise((r) => setTimeout(r, 15));
+    const send = async (payload: string, clockShiftMs = 0): Promise<void> => {
+      await pause();
+      const realNow = Date.now;
+      Date.now = () => realNow() + clockShiftMs;
+      let prepared;
+      try {
+        prepared = senderClient.prepareSignedMessage({ to: "receiver", type: "QUESTION", payload });
+      } finally {
+        Date.now = realNow;
+      }
+      await senderClient.publishPreparedMessage(prepared, 2_000);
+      await pause();
+    };
+    // A new client each time, like a restarted app that asks the relay for everything again.
+    const syncAll = async (): Promise<string[]> => {
+      const client = new NostrClient({ store: receiverStore, homeDir: homeReceiver });
+      try {
+        await client.syncNow({ maxWaitMs: 1_000, sinceSeconds: 0 });
+      } finally {
+        client.close();
+      }
+      return receiverStore.readMessages({ unreadOnly: false }).map((m) => m.payload);
+    };
+
+    try {
+      setContactBlocked("sender", true, homeReceiver);
+      await send("during block, receiver offline");
+      setContactBlocked("sender", false, homeReceiver);
+      await send("after unblock");
+      assert.deepEqual(await syncAll(), ["after unblock"]);
+
+      // Receiver sees these while the block is on. The second one claims a time outside the block.
+      setContactBlocked("sender", true, homeReceiver);
+      await send("during block, receiver online");
+      await send("during block, fake time", 60_000);
+      await syncAll();
+      setContactBlocked("sender", false, homeReceiver);
+      assert.deepEqual(await syncAll(), ["after unblock"]);
+
+      // Adding a blocked contact again unblocks it, but does not release old messages.
+      setContactBlocked("sender", true, homeReceiver);
+      await send("during block, then added again");
+      addContact({ name: "sender", npub: sender.npub, trust: "COLLEAGUE", homeDir: homeReceiver });
+      await send("after adding again");
+      assert.deepEqual(await syncAll(), ["after unblock", "after adding again"]);
+    } finally {
+      senderClient.close();
+      senderStore.close();
+      receiverStore.close();
+    }
+  });
+
   it("enforces v0.2 security: strict allowlist, COLLEAGUE quarantine/approval, kill switch, rate limit, and outbound DLP", async () => {
     const homeVictim = path.join(tmpRoot, "sec-victim");
     const homeColleague = path.join(tmpRoot, "sec-colleague");

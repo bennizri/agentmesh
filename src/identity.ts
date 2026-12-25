@@ -453,7 +453,12 @@ export function addContact(options: AddContactOptions): Contact {
       c.name.toLowerCase() === name.toLowerCase()
   );
 
-  if (existingIndex >= 0) {
+  const existing = config.contacts[existingIndex];
+  if (existing) {
+    if (existing.npub === trimmedNpub) {
+      // Adding or pairing a contact again must not release messages that were blocked.
+      contact.acceptAfter = existing.blocked ? Date.now() : existing.acceptAfter;
+    }
     config.contacts[existingIndex] = contact;
   } else {
     config.contacts.push(contact);
