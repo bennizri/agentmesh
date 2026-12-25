@@ -101,6 +101,21 @@ describe("Swarm board rendering", () => {
     assert.doesNotMatch(card("DONE"), /data-claim-task|data-done-task/);
   });
 
+  it("labels a done task as failed only when its result starts with FAILED:", () => {
+    const page = loadPageFunctions();
+    const card = (overrides: Record<string, unknown>) =>
+      String(page.run(`taskCardHtml(${task({ status: "DONE", claimedByNpub: PEER.npub, ...overrides })})`));
+    const failedLabel = /class="pill pill-blocked">.*?נכשל<\/span>/;
+    const failed = card({ result: "FAILED: tests did not pass" });
+    assert.match(failed, failedLabel);
+    assert.match(failed, /class="task-card is-done is-failed"/);
+    assert.doesNotMatch(failed, /הושלמה/);
+    assert.match(card({ result: "FAILED: no owner", claimedByNpub: null }), failedLabel);
+    for (const other of [{ result: "Fixed the FAILED: message" }, { result: null }, { status: "CLAIMED", result: "FAILED: x" }]) {
+      assert.doesNotMatch(card(other), /נכשל|is-failed/);
+    }
+  });
+
   it("lists the same recipients the server would send to", () => {
     const page = loadPageFunctions();
     const names = () => page.run("broadcastRecipients().map((c) => c.name).join()");

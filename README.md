@@ -283,7 +283,7 @@ Without a worker, a Swarm task waits until someone opens an agent on that machin
 3. Runs Claude Code, which edits, builds and tests, and may split the work between subagents.
 4. Pushes a branch, opens a pull request with `gh`, and sends `DONE` with the link. It never merges.
 
-If something fails, the board shows `DONE` with a result that starts with `FAILED:`. Send the task again to retry.
+If something fails, the board shows `DONE` with a result that starts with `FAILED:`, and the card gets a red "נכשל" label. Send the task again to retry.
 
 **Who can start work:** only `TRUSTED_SWARM` contacts. A `COLLEAGUE`'s task never runs, even after you approve the message. Blocking the contact or going offline stops its running tasks.
 
