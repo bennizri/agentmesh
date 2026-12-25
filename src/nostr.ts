@@ -1264,7 +1264,18 @@ export class NostrClient {
         event.created_at
       );
       if (access.action === "drop") {
+        // The sender chooses the message time, so also remember the ID of what was blocked.
+        if (access.code === "CONTACT_BLOCKED") this.store.recordBlockedEvent(event.id);
         handlers.onDropped?.(senderNpub, access.code, access.reason, event.id);
+        return;
+      }
+      if (this.store.isBlockedEvent(event.id)) {
+        handlers.onDropped?.(
+          senderNpub,
+          "SENT_WHILE_BLOCKED",
+          "Dropped a message that already arrived while this contact was blocked.",
+          event.id
+        );
         return;
       }
 
