@@ -13,11 +13,31 @@ export const DEFAULT_RELAYS: readonly string[] = [
   "wss://relay.nostr.band",
 ];
 
+export interface SecurityConfig {
+  /** Strict allowlist: drop messages from npubs not in contacts (default: false). */
+  allowUnknownSenders: boolean;
+  /** Scan outbound payloads for secrets/tokens before encrypting (default: true). */
+  enableOutboundDlp: boolean;
+  /** Sliding-window max messages per minute per peer (default: 20). */
+  maxMessagesPerMinutePerPeer: number;
+  /** Quarantine TASK/CLAIMED/DONE messages from COLLEAGUE peers (default: true). */
+  quarantineColleagueTasks: boolean;
+}
+
+export const DEFAULT_SECURITY_CONFIG: Readonly<SecurityConfig> = {
+  allowUnknownSenders: false,
+  enableOutboundDlp: true,
+  maxMessagesPerMinutePerPeer: 20,
+  quarantineColleagueTasks: true,
+};
+
 export interface Contact {
   name: string;
   npub: string;
   trust: TrustLevel;
   tags: string[];
+  blocked?: boolean;
+  requireApproval?: boolean;
   addedAt: number;
 }
 
@@ -29,6 +49,7 @@ export interface NodeConfig {
   nsec: string;
   npub: string;
   contacts: Contact[];
+  security: SecurityConfig;
   createdAt: number;
 }
 
@@ -173,6 +194,27 @@ export function loadConfig(homeDir: string = getNodeHome()): NodeConfig {
     throw new Error(`Invalid configuration format in ${configPath}`);
   }
 
+  const rawSecurity = (cfg.security ?? {}) as Partial<SecurityConfig>;
+  const security: SecurityConfig = {
+    allowUnknownSenders:
+      typeof rawSecurity.allowUnknownSenders === "boolean"
+        ? rawSecurity.allowUnknownSenders
+        : DEFAULT_SECURITY_CONFIG.allowUnknownSenders,
+    enableOutboundDlp:
+      typeof rawSecurity.enableOutboundDlp === "boolean"
+        ? rawSecurity.enableOutboundDlp
+        : DEFAULT_SECURITY_CONFIG.enableOutboundDlp,
+    maxMessagesPerMinutePerPeer:
+      typeof rawSecurity.maxMessagesPerMinutePerPeer === "number" &&
+      rawSecurity.maxMessagesPerMinutePerPeer >= 0
+        ? rawSecurity.maxMessagesPerMinutePerPeer
+        : DEFAULT_SECURITY_CONFIG.maxMessagesPerMinutePerPeer,
+    quarantineColleagueTasks:
+      typeof rawSecurity.quarantineColleagueTasks === "boolean"
+        ? rawSecurity.quarantineColleagueTasks
+        : DEFAULT_SECURITY_CONFIG.quarantineColleagueTasks,
+  };
+
   const normalized: NodeConfig = {
     version: 1,
     name: cfg.name,
@@ -186,9 +228,12 @@ export function loadConfig(homeDir: string = getNodeHome()): NodeConfig {
           npub: c.npub,
           trust: isValidTrustLevel(c.trust) ? c.trust : "COLLEAGUE",
           tags: Array.isArray(c.tags) ? c.tags : [],
+          blocked: c.blocked === true,
+          requireApproval: c.requireApproval === true,
           addedAt: typeof c.addedAt === "number" ? c.addedAt : Date.now(),
         }))
       : [],
+    security,
     createdAt: typeof cfg.createdAt === "number" ? cfg.createdAt : Date.now(),
   };
 
@@ -239,6 +284,7 @@ export function initIdentity(options: InitIdentityOptions): NodeConfig {
     nsec,
     npub,
     contacts: [],
+    security: { ...DEFAULT_SECURITY_CONFIG },
     createdAt: Date.now(),
   };
 
@@ -251,6 +297,7 @@ export interface AddContactOptions {
   npub: string;
   trust: TrustLevel;
   tags?: string[];
+  requireApproval?: boolean;
   homeDir?: string;
 }
 
@@ -282,6 +329,8 @@ export function addContact(options: AddContactOptions): Contact {
     npub: trimmedNpub,
     trust: options.trust,
     tags: options.tags ?? [],
+    blocked: false,
+    requireApproval: options.requireApproval === true,
     addedAt: Date.now(),
   };
 
@@ -304,6 +353,25 @@ export function addContact(options: AddContactOptions): Contact {
 export function listContacts(homeDir: string = getNodeHome()): Contact[] {
   const config = loadConfig(homeDir);
   return config.contacts;
+}
+
+export function setContactBlocked(
+  nameOrNpub: string,
+  blocked: boolean,
+  homeDir: string = getNodeHome()
+): Contact {
+  const config = loadConfig(homeDir);
+  const target = nameOrNpub.trim();
+  const contact = config.contacts.find(
+    (c) =>
+      c.npub === target || c.name.toLowerCase() === target.toLowerCase()
+  );
+  if (!contact) {
+    throw new Error(`Contact "${nameOrNpub}" not found.`);
+  }
+  contact.blocked = blocked;
+  saveConfig(config, homeDir);
+  return contact;
 }
 
 export function findContactByNpub(

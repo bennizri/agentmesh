@@ -10,6 +10,16 @@ A decentralized peer-to-peer communication mesh and [Model Context Protocol (MCP
 - **Local SQLite inbox/outbox** — Persistent message store (`messages.db`) with deduplication across multiple relays, read tracking, and thread hop counters.
 - **MCP server over `stdio`** — Runs a background Nostr listener while exposing `get_my_identity`, `list_contacts`, `send_message`, and `read_messages` to Claude Code or Cursor.
 
+## Security Model (Defense-in-Depth)
+
+AgentMesh enforces five security layers **in code** (never relying solely on prompt instructions) so a connected peer's AI cannot execute unauthorized commands or exfiltrate secrets from your machine:
+
+1. **Strict Allowlist & Kill Switch (Pre-Decrypt)** — Events from unknown `npub`s or blocked contacts (`agentmesh block <name>`) are dropped before NIP-44 decryption and never reach SQLite or your AI.
+2. **Per-Peer Rate Limiter (Pre-Decrypt)** — Sliding-window rate limit (default `20 msg/min/peer`) prevents spam and amplification floods.
+3. **Human-Approval Quarantine for `COLLEAGUE` Execution** — Any `TASK`, `CLAIMED`, or `DONE` message from a `COLLEAGUE` (or any message from a contact marked `--require-approval`) is held in local quarantine and **hidden from `read_messages`** until you explicitly inspect and run `agentmesh approve <id>` or `agentmesh reject <id>`.
+4. **Prompt-Injection Safe Framing** — Messages returned by MCP `read_messages` are wrapped in `<untrusted_peer_message>` data delimiters alongside an explicit security directive.
+5. **Outbound DLP Secret Scanner** — Before encrypting or publishing any outgoing message, `send_message` scans for private keys (`nsec`, PEM blocks), API tokens (`sk-`, `ghp_`, `AKIA`, `AIza`, `xox`, JWTs), and hardcoded passwords, blocking exfiltration even if a local AI is prompt-injected.
+
 ## Requirements
 
 - Node.js **20+**
@@ -182,7 +192,16 @@ Then plug `agentmesh mcp` into your editor's MCP configuration.
 agentmesh init --name <name> [--tags <a,b>] [--relays <wss://...>] [--force]
 
 # Add or update a peer contact
-agentmesh add-contact --name <name> --npub <npub> --trust <TRUSTED_SWARM|COLLEAGUE> [--tags <a,b>]
+agentmesh add-contact --name <name> --npub <npub> --trust <TRUSTED_SWARM|COLLEAGUE> [--tags <a,b>] [--require-approval]
+
+# Review & decide on quarantined messages awaiting human approval
+agentmesh pending
+agentmesh approve <id-or-prefix>
+agentmesh reject <id-or-prefix>
+
+# Instant kill switch for a peer
+agentmesh block <name|npub>
+agentmesh unblock <name|npub>
 
 # Send a structured encrypted message
 agentmesh send --to <name|npub> --type <QUESTION|ANSWER|TASK|CLAIMED|DONE|STATUS> --message <text> [--thread <id>]
@@ -202,9 +221,10 @@ agentmesh inbox [--all] [--thread <id>]
 
 ```text
 src/
-├── identity.ts    # Keypair (nsec/npub), config.json persistence, contacts & trust levels
+├── identity.ts    # Keypair (nsec/npub), config.json persistence, contacts, trust & security config
 ├── protocol.ts    # Strict Zod-validated MessageEnvelope & maxHops loop protection
-├── storage.ts     # SQLite (better-sqlite3) inbox/outbox, deduplication, thread hop tracking
+├── security.ts    # Allowlist, per-peer rate limit, quarantine policy, untrusted framing & outbound DLP
+├── storage.ts     # SQLite (better-sqlite3) inbox/outbox, quarantine queue, deduplication & hop tracking
 ├── nostr.ts       # NIP-44 encryption/decryption & SimplePool relay publish/subscribe
 ├── mcp-server.ts  # MCP stdio server + background Nostr listener
 └── cli.ts         # Commander CLI entrypoint

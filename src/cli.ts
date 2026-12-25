@@ -10,6 +10,7 @@ import {
   isValidTrustLevel,
   loadConfig,
   parseCommaSeparated,
+  setContactBlocked,
   TRUST_LEVELS,
 } from "./identity.js";
 import { startMcpServer } from "./mcp-server.js";
@@ -72,8 +73,19 @@ program
     `Trust level: ${TRUST_LEVELS.join(" | ")}`
   )
   .option("--tags <tags>", "Optional comma-separated tags for this contact", "")
+  .option(
+    "--require-approval",
+    "Hold ALL messages from this contact in quarantine until manually approved via CLI",
+    false
+  )
   .action(
-    (opts: { name: string; npub: string; trust: string; tags?: string }) => {
+    (opts: {
+      name: string;
+      npub: string;
+      trust: string;
+      tags?: string;
+      requireApproval?: boolean;
+    }) => {
       if (!isValidTrustLevel(opts.trust)) {
         throw new Error(
           `Invalid --trust "${opts.trust}". Must be one of: ${TRUST_LEVELS.join(", ")}`
@@ -85,13 +97,15 @@ program
         npub: opts.npub,
         trust: opts.trust,
         tags: parseCommaSeparated(opts.tags),
+        requireApproval: opts.requireApproval,
       });
 
       console.log("Saved contact:");
-      console.log(`  Name:   ${contact.name}`);
-      console.log(`  npub:   ${contact.npub}`);
-      console.log(`  Trust:  ${contact.trust}`);
-      console.log(`  Tags:   ${contact.tags.length > 0 ? contact.tags.join(", ") : "(none)"}`);
+      console.log(`  Name:     ${contact.name}`);
+      console.log(`  npub:     ${contact.npub}`);
+      console.log(`  Trust:    ${contact.trust}`);
+      console.log(`  Approval: ${contact.requireApproval ? "ALL messages quarantined" : contact.trust === "COLLEAGUE" ? "TASK/CLAIMED/DONE quarantined" : "Direct (TRUSTED_SWARM)"}`);
+      console.log(`  Tags:     ${contact.tags.length > 0 ? contact.tags.join(", ") : "(none)"}`);
     }
   );
 
@@ -197,6 +211,22 @@ program
         console.log(`  Body:   ${msg.payload}`);
         console.log("─".repeat(64));
       },
+      onQuarantined: (msg, contact, code, reason) => {
+        const senderLabel = contact
+          ? `${contact.name} [${contact.trust}]`
+          : `${msg.fromNpub} [UNKNOWN]`;
+        const shortId = msg.id.slice(0, 8);
+        console.log("!".repeat(64));
+        console.log(`[QUARANTINED:${code}] ${msg.type} from ${senderLabel}`);
+        console.log(`  ID:     ${msg.id}`);
+        console.log(`  Reason: ${reason}`);
+        console.log(`  Body:   ${msg.payload}`);
+        console.log(`  Action: Run "agentmesh approve ${shortId}" or "agentmesh reject ${shortId}"`);
+        console.log("!".repeat(64));
+      },
+      onDropped: (senderNpub, code, reason) => {
+        console.error(`[DROPPED:${code}] ${senderNpub} — ${reason}`);
+      },
       onRejected: (envelope, code, reason, eventId) => {
         const threadInfo = envelope ? ` thread=${envelope.threadId}` : "";
         console.error(
@@ -278,6 +308,82 @@ program
     } finally {
       store.close();
     }
+  });
+
+program
+  .command("pending")
+  .description("List quarantined messages awaiting explicit human approval")
+  .action(() => {
+    const homeDir = getNodeHome();
+    const config = loadConfig(homeDir);
+    const store = new MessageStore(getDatabasePath(homeDir));
+
+    try {
+      const pending = store.listQuarantinedMessages();
+      if (pending.length === 0) {
+        console.log("No quarantined messages pending approval.");
+        return;
+      }
+
+      console.log(`Quarantined messages awaiting human approval (${pending.length}):\n`);
+      for (const msg of pending) {
+        const contact = findContactByNpub(msg.fromNpub, config);
+        const sender = contact ? `${contact.name} [${contact.trust}]` : `${msg.fromNpub} [UNKNOWN]`;
+        const shortId = msg.id.slice(0, 8);
+        console.log(`[${shortId}] ${msg.type} from ${sender} (${new Date(msg.timestamp).toISOString()})`);
+        console.log(`  Full ID: ${msg.id}`);
+        console.log(`  Thread:  ${msg.threadId} (hops: ${msg.hops}/${msg.maxHops})`);
+        console.log(`  Body:    ${msg.payload}`);
+        console.log(`  -> agentmesh approve ${shortId}  |  agentmesh reject ${shortId}\n`);
+      }
+    } finally {
+      store.close();
+    }
+  });
+
+program
+  .command("approve <id>")
+  .description("Approve a quarantined message (full ID or unique prefix) so your AI can read it")
+  .action((id: string) => {
+    const homeDir = getNodeHome();
+    const store = new MessageStore(getDatabasePath(homeDir));
+    try {
+      const approved = store.approveQuarantinedMessage(id);
+      console.log(`Approved message ${approved.id} (${approved.type}, thread=${approved.threadId}).`);
+      console.log("It is now visible as unread in your AI's read_messages inbox.");
+    } finally {
+      store.close();
+    }
+  });
+
+program
+  .command("reject <id>")
+  .description("Permanently reject a quarantined message so your AI never sees it")
+  .action((id: string) => {
+    const homeDir = getNodeHome();
+    const store = new MessageStore(getDatabasePath(homeDir));
+    try {
+      const rejected = store.rejectQuarantinedMessage(id);
+      console.log(`Rejected message ${rejected.id} (${rejected.type}). It will never be exposed to your AI.`);
+    } finally {
+      store.close();
+    }
+  });
+
+program
+  .command("block <nameOrNpub>")
+  .description("Kill switch: immediately block all incoming/outgoing messages with a peer")
+  .action((nameOrNpub: string) => {
+    const contact = setContactBlocked(nameOrNpub, true);
+    console.log(`Blocked peer "${contact.name}" (${contact.npub}). All incoming events will be dropped before decryption.`);
+  });
+
+program
+  .command("unblock <nameOrNpub>")
+  .description("Unblock a previously blocked peer")
+  .action((nameOrNpub: string) => {
+    const contact = setContactBlocked(nameOrNpub, false);
+    console.log(`Unblocked peer "${contact.name}" (${contact.npub}).`);
   });
 
 program.parseAsync(process.argv).catch((err: unknown) => {

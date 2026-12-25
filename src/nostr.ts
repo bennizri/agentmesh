@@ -23,6 +23,12 @@ import {
   type MessageEnvelope,
   type MessageType,
 } from "./protocol.js";
+import {
+  evaluateInboundPolicy,
+  evaluateSenderAccess,
+  PeerRateLimiter,
+  scanForSecrets,
+} from "./security.js";
 import { MessageStore, type StoredMessage } from "./storage.js";
 
 // Ensure WebSocket is available to nostr-tools in Node.js environments
@@ -54,6 +60,18 @@ export interface SendMessageResult {
 
 export interface SubscribeHandlers {
   onMessage?: (message: StoredMessage, senderContact?: Contact) => void;
+  onQuarantined?: (
+    message: StoredMessage,
+    senderContact: Contact | undefined,
+    code: string,
+    reason: string
+  ) => void;
+  onDropped?: (
+    senderNpub: string,
+    code: "UNKNOWN_SENDER" | "CONTACT_BLOCKED" | "RATE_LIMITED",
+    reason: string,
+    eventId: string
+  ) => void;
   onRejected?: (
     envelope: MessageEnvelope | undefined,
     code: string,
@@ -94,6 +112,7 @@ export class NostrClient {
   private readonly keypair: Keypair;
   private readonly store: MessageStore;
   private readonly pool: SimplePool;
+  private readonly rateLimiter: PeerRateLimiter;
   private activeSub: SubCloser | null = null;
 
   constructor(options: {
@@ -105,6 +124,7 @@ export class NostrClient {
     this.config = options.config ?? loadConfig(this.homeDir);
     this.keypair = getKeypair(this.config);
     this.store = options.store;
+    this.rateLimiter = new PeerRateLimiter(60_000);
     this.pool = new SimplePool({
       enablePing: true,
       enableReconnect: true,
@@ -139,6 +159,23 @@ export class NostrClient {
     }
 
     const recipient = resolveRecipient(params.to, config);
+
+    if (recipient.contact?.blocked) {
+      throw new Error(
+        `Refusing to send to blocked contact "${recipient.contact.name}". Unblock first if intended.`
+      );
+    }
+
+    if (config.security.enableOutboundDlp) {
+      const scan = scanForSecrets(params.payload);
+      if (scan.blocked) {
+        const rules = scan.findings.map((f) => f.rule).join(", ");
+        throw new Error(
+          `Outbound DLP blocked message containing potential secret(s): [${rules}]. Remove sensitive credentials before sending.`
+        );
+      }
+    }
+
     const { hops, maxHops: threadMaxHops } = this.store.getNextHopsForThread(
       params.threadId,
       params.maxHops
@@ -291,6 +328,36 @@ export class NostrClient {
       }
 
       const senderNpub = nip19.npubEncode(event.pubkey);
+      const latestConfig = this.refreshConfig();
+      const senderContact = findContactByNpub(senderNpub, latestConfig);
+
+      // Layer 1: Network-edge strict allowlist & blocklist BEFORE decrypting
+      const access = evaluateSenderAccess(
+        senderNpub,
+        senderContact,
+        latestConfig.security
+      );
+      if (access.action === "drop") {
+        handlers.onDropped?.(senderNpub, access.code, access.reason, event.id);
+        return;
+      }
+
+      // Layer 2: Per-peer rate limit BEFORE decrypting
+      const rate = this.rateLimiter.checkAndRecord(
+        senderNpub,
+        latestConfig.security.maxMessagesPerMinutePerPeer
+      );
+      if (!rate.allowed) {
+        handlers.onDropped?.(
+          senderNpub,
+          "RATE_LIMITED",
+          `Rate limit exceeded for ${senderContact?.name ?? senderNpub} (${rate.limit}/min).`,
+          event.id
+        );
+        return;
+      }
+
+      // Layer 3: NIP-44 Decryption
       const conversationKey = nip44.v2.utils.getConversationKey(
         this.keypair.secretKey,
         event.pubkey
@@ -309,6 +376,7 @@ export class NostrClient {
         return;
       }
 
+      // Layer 4: Strict Envelope schema, sender match & maxHops loop protection
       const validation = parseAndValidateEnvelope(plaintext, senderNpub);
 
       if (!validation.ok) {
@@ -332,6 +400,33 @@ export class NostrClient {
         return;
       }
 
+      // Layer 5: Trust-level capability & Quarantine gate
+      const policy = evaluateInboundPolicy(
+        validation.envelope,
+        senderContact,
+        latestConfig.security
+      );
+
+      if (policy.action === "quarantine") {
+        const { inserted, message } = this.store.saveMessage({
+          envelope: validation.envelope,
+          nostrEventId: event.id,
+          direction: "inbound",
+          toNpub: this.keypair.npub,
+          status: "quarantined",
+          read: true,
+        });
+        if (inserted) {
+          handlers.onQuarantined?.(
+            message,
+            senderContact,
+            policy.code,
+            policy.reason
+          );
+        }
+        return;
+      }
+
       const { inserted, message } = this.store.saveMessage({
         envelope: validation.envelope,
         nostrEventId: event.id,
@@ -342,8 +437,6 @@ export class NostrClient {
       });
 
       if (inserted) {
-        const latestConfig = this.refreshConfig();
-        const senderContact = findContactByNpub(senderNpub, latestConfig);
         handlers.onMessage?.(message, senderContact);
       }
     } catch (err) {

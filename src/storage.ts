@@ -9,7 +9,11 @@ import {
 } from "./protocol.js";
 
 export type MessageDirection = "inbound" | "outbound";
-export type MessageStatus = "accepted" | "rejected_max_hops";
+export type MessageStatus =
+  | "accepted"
+  | "quarantined"
+  | "rejected_max_hops"
+  | "rejected_human";
 
 export interface StoredMessage {
   id: string;
@@ -124,7 +128,7 @@ export class MessageStore {
         payload TEXT NOT NULL,
         timestamp INTEGER NOT NULL,
         read INTEGER NOT NULL DEFAULT 0,
-        status TEXT NOT NULL DEFAULT 'accepted' CHECK (status IN ('accepted', 'rejected_max_hops')),
+        status TEXT NOT NULL DEFAULT 'accepted' CHECK (status IN ('accepted', 'quarantined', 'rejected_max_hops', 'rejected_human')),
         created_at INTEGER NOT NULL
       );
 
@@ -161,7 +165,7 @@ export class MessageStore {
     const status: MessageStatus = input.status ?? "accepted";
     const isRead =
       input.read ??
-      (input.direction === "outbound" || status === "rejected_max_hops");
+      (input.direction === "outbound" || status !== "accepted");
     const now = Date.now();
 
     const tx = this.db.transaction((): { inserted: boolean; message: StoredMessage } => {
@@ -323,6 +327,81 @@ export class MessageStore {
       )
       .get() as { max_ts: number | null } | undefined;
     return row?.max_ts ?? null;
+  }
+
+  listQuarantinedMessages(limit: number = 50): StoredMessage[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM messages
+         WHERE direction = 'inbound' AND status = 'quarantined'
+         ORDER BY timestamp ASC
+         LIMIT ?`
+      )
+      .all(limit) as MessageRow[];
+    return rows.map(rowToStoredMessage);
+  }
+
+  getQuarantinedCount(): number {
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) as cnt FROM messages
+         WHERE direction = 'inbound' AND status = 'quarantined'`
+      )
+      .get() as { cnt: number };
+    return row.cnt;
+  }
+
+  private findQuarantinedByIdOrPrefix(idOrPrefix: string): MessageRow {
+    const trimmed = idOrPrefix.trim();
+    if (!trimmed) {
+      throw new Error("Message ID cannot be empty.");
+    }
+
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM messages
+         WHERE direction = 'inbound' AND status = 'quarantined'
+           AND (id = ? OR id LIKE ?)`
+      )
+      .all(trimmed, `${trimmed}%`) as MessageRow[];
+
+    if (rows.length === 0) {
+      throw new Error(`No quarantined message found matching "${trimmed}".`);
+    }
+    if (rows.length > 1) {
+      throw new Error(
+        `Prefix "${trimmed}" matched ${rows.length} quarantined messages. Provide more characters.`
+      );
+    }
+    return rows[0]!;
+  }
+
+  approveQuarantinedMessage(idOrPrefix: string): StoredMessage {
+    const row = this.findQuarantinedByIdOrPrefix(idOrPrefix);
+    this.db
+      .prepare(
+        `UPDATE messages SET status = 'accepted', read = 0 WHERE id = ?`
+      )
+      .run(row.id);
+
+    const updated = this.db
+      .prepare("SELECT * FROM messages WHERE id = ?")
+      .get(row.id) as MessageRow;
+    return rowToStoredMessage(updated);
+  }
+
+  rejectQuarantinedMessage(idOrPrefix: string): StoredMessage {
+    const row = this.findQuarantinedByIdOrPrefix(idOrPrefix);
+    this.db
+      .prepare(
+        `UPDATE messages SET status = 'rejected_human', read = 1 WHERE id = ?`
+      )
+      .run(row.id);
+
+    const updated = this.db
+      .prepare("SELECT * FROM messages WHERE id = ?")
+      .get(row.id) as MessageRow;
+    return rowToStoredMessage(updated);
   }
 
   close(): void {
