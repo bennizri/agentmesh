@@ -27,6 +27,16 @@ const AUTOPILOT_TRIGGER_TYPES: ReadonlySet<MessageType> = new Set([
   "TASK",
 ]);
 
+/** Autopilot never starts answering a question older than this, wherever it was found. */
+export const MAX_QUESTION_AGE_MS = 24 * 60 * 60 * 1_000;
+
+export function isRecentEnoughToAnswer(
+  msg: Pick<StoredMessage, "timestamp">,
+  now: number = Date.now()
+): boolean {
+  return msg.timestamp >= now - MAX_QUESTION_AGE_MS;
+}
+
 export interface AutopilotResponderContext {
   node: NodeConfig;
   message: StoredMessage;

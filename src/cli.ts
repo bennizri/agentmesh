@@ -1,7 +1,11 @@
 #!/usr/bin/env node
 import os from "node:os";
 import { Command } from "commander";
-import { AutopilotEngine } from "./autopilot.js";
+import {
+  AutopilotEngine,
+  isRecentEnoughToAnswer,
+  MAX_QUESTION_AGE_MS,
+} from "./autopilot.js";
 import {
   addContact,
   AUTOPILOT_PROVIDERS,
@@ -26,6 +30,7 @@ import {
   isValidMessageType,
   MESSAGE_TYPES,
 } from "./protocol.js";
+import { registerServiceCommands } from "./service/commands.js";
 import { MessageStore } from "./storage.js";
 import { startUiServer } from "./ui-server.js";
 
@@ -352,7 +357,7 @@ program
   )
   .option(
     "--catchup",
-    "Also auto-reply to existing unread QUESTION messages already waiting in inbox on startup",
+    "Also auto-reply to unanswered questions from the last 24 hours already waiting in inbox on startup",
     false
   )
   .action(
@@ -409,7 +414,11 @@ program
         onMessage: (msg: import("./storage.js").StoredMessage, contact?: import("./identity.js").Contact) => {
           const sender = contact ? `${contact.name} [${contact.trust}]` : msg.fromNpub;
           console.log(`[IN] ${msg.type} from ${sender} (thread=${msg.threadId}, hops=${msg.hops}/${msg.maxHops}): ${msg.payload}`);
-          autopilot.enqueue(msg, contact);
+          if (isRecentEnoughToAnswer(msg)) {
+            autopilot.enqueue(msg, contact);
+          } else {
+            console.log("[autopilot] Not answering: the message is older than 24 hours. It stays in your inbox.");
+          }
         },
         onQuarantined: (msg: import("./storage.js").StoredMessage, contact: import("./identity.js").Contact | undefined, code: string) => {
           const sender = contact ? `${contact.name} [${contact.trust}]` : msg.fromNpub;
@@ -430,7 +439,7 @@ program
       // (`agentmesh mcp` / `agentmesh ui`) are STILL picked up cleanly and once.
       autopilot.startPolling({
         intervalMs: 1_500,
-        sinceTimestamp: opts.catchup ? 0 : startedAt - 5_000,
+        sinceTimestamp: startedAt - (opts.catchup ? MAX_QUESTION_AGE_MS : 5_000),
       });
 
       const relayCatchup = setInterval(() => {
@@ -793,6 +802,8 @@ program
     const contact = setContactBlocked(nameOrNpub, false);
     console.log(`Unblocked peer "${contact.name}" (${contact.npub}).`);
   });
+
+registerServiceCommands(program);
 
 program.parseAsync(process.argv).catch((err: unknown) => {
   const message = err instanceof Error ? err.message : String(err);
