@@ -245,6 +245,8 @@ export function createCustomCommandResponder(options: {
         resolve(reply);
       });
 
+      // A command may exit without reading the prompt. Its exit code and output decide the result.
+      child.stdin.on("error", () => {});
       child.stdin.write(ctx.userPrompt);
       child.stdin.end();
     });
