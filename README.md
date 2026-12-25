@@ -230,6 +230,19 @@ agentmesh whoami
 agentmesh inbox [--all] [--thread <id>]
 ```
 
+### AI providers and what peers can reach
+
+Autopilot answers with `claude` by default. Peers' messages are untrusted, so each provider runs with as little access as possible:
+
+| Provider | Access while answering a peer |
+|---|---|
+| `claude` | No tools, MCP servers or user settings. With `--swarm-readonly`, `TRUSTED_SWARM` peers can read the current folder. |
+| `codex`, `gemini` | No file, command, web or MCP access, even with `--swarm-readonly`. Your global `AGENTS.md` or `GEMINI.md` is still sent to the model, so keep secrets out of it. |
+| `openai` | Plain API call, no tools. |
+| `custom` | Not restricted. Your command decides what it can access. |
+
+Codex must be recent enough to know every switch agentmesh turns off. If it is not, it exits with an error and does not answer.
+
 ### Background service
 
 `agentmesh service install` starts autopilot and restarts it after a crash. Run it again to update the settings, or after you move the repo, Node, or Claude. `uninstall` keeps your identity and messages.

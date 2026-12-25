@@ -31,6 +31,7 @@ import {
   MESSAGE_TYPES,
 } from "./protocol.js";
 import { registerServiceCommands } from "./service/commands.js";
+import { describeProviderAccess, supportsReadOnlyTools } from "./providers.js";
 import { MessageStore } from "./storage.js";
 import { startUiServer } from "./ui-server.js";
 
@@ -352,7 +353,7 @@ program
   .option("--custom-cmd <path>", "Executable path (for --provider custom)")
   .option(
     "--swarm-readonly",
-    "Allow read-only tools (Read,Glob,Grep) for TRUSTED_SWARM peers only (COLLEAGUE is always zero-tools)",
+    "Allow read-only tools (Read,Glob,Grep) for TRUSTED_SWARM peers only, with Claude only (COLLEAGUE is always zero-tools)",
     false
   )
   .option(
@@ -404,7 +405,10 @@ program
       console.log(`AgentMesh Autopilot running for "${config.name}" (${config.npub})`);
       console.log(`Provider: ${activeProvider}${activeModel ? ` (${activeModel})` : ""}`);
       console.log(`Relays:   ${config.relays.join(", ")}`);
-      console.log(`Security: 0 MCP servers | 0 user settings | COLLEAGUE=0 tools + TASK quarantined | DLP=ON | maxHops enforced`);
+      console.log(`Security: ${describeProviderAccess(activeProvider)} | TASK quarantined | DLP=ON | maxHops enforced`);
+      if (opts.swarmReadonly && !supportsReadOnlyTools(activeProvider)) {
+        console.log(`Note:     --swarm-readonly has no effect with ${activeProvider}. No peer gets file access.`);
+      }
       console.log("Waiting for incoming messages... (Press Ctrl+C to stop)\n");
 
       const handlers = {
