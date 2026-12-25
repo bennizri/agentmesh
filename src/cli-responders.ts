@@ -110,14 +110,18 @@ export function createClaudeCliResponder(options?: CliResponderOptions): Autopil
     ];
     if (options?.model) args.push("--model", options.model);
     args.push(ctx.userPrompt);
-    return runCli({
-      label: "Claude CLI",
-      binary,
-      args,
-      cwd: ctx.allowReadOnlyTools ? process.cwd() : os.tmpdir(),
-      timeoutMs: options?.timeoutMs,
-      env: { ...process.env, CLAUDECODE: "" },
-    });
+    const run = (cwd: string) =>
+      runCli({
+        label: "Claude CLI",
+        binary,
+        args,
+        cwd,
+        timeoutMs: options?.timeoutMs,
+        env: { ...process.env, CLAUDECODE: "" },
+      });
+    return ctx.allowReadOnlyTools
+      ? run(process.cwd())
+      : withPrivateDir((dir) => run(dir));
   };
 }
 

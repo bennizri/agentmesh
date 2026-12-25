@@ -255,6 +255,15 @@ export class MessageStore {
     this.db.pragma("busy_timeout = 5000");
     this.db.pragma("foreign_keys = ON");
     this.migrate();
+    if (dbPath !== ":memory:") {
+      for (const file of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
+        try {
+          if (fs.existsSync(file)) fs.chmodSync(file, 0o600);
+        } catch {
+          // ignore on non-POSIX filesystems
+        }
+      }
+    }
   }
 
   private migrate(): void {
@@ -462,7 +471,7 @@ export class MessageStore {
 
         // Keep Swarm task board automatically synchronized from accepted TASK/CLAIMED/DONE events
         if (status === "accepted") {
-          this.syncTaskFromEnvelope(input.envelope, input.toNpub);
+          this.syncTaskFromEnvelope(input.envelope, input.toNpub, input.direction);
         }
       }
 
@@ -580,7 +589,11 @@ export class MessageStore {
     return row?.max_ts ?? null;
   }
 
-  private syncTaskFromEnvelope(envelope: MessageEnvelope, toNpub: string): void {
+  private syncTaskFromEnvelope(
+    envelope: MessageEnvelope,
+    toNpub: string,
+    direction: MessageDirection = "inbound"
+  ): void {
     const now = envelope.timestamp;
     const participants = Array.from(new Set([envelope.from, toNpub]));
 
@@ -648,14 +661,28 @@ export class MessageStore {
             ...participants,
           ])
         );
-        if (existing.status === "OPEN") {
+        const relayedOwnerMatch =
+          direction === "inbound" && envelope.from === existing.creator_npub
+            ? /^\[Claimed by [^\]]*\((npub1[02-9ac-hj-np-z]+)\)\]/.exec(
+                envelope.payload
+              )
+            : null;
+        const effectiveClaimer = relayedOwnerMatch?.[1] ?? envelope.from;
+
+        if (
+          existing.status === "OPEN" ||
+          (direction === "inbound" &&
+            existing.status === "CLAIMED" &&
+            envelope.from === existing.creator_npub &&
+            existing.claimed_by_npub !== effectiveClaimer)
+        ) {
           this.db
             .prepare(
               `UPDATE tasks
                SET status = 'CLAIMED', claimed_by_npub = ?, participants_json = ?, updated_at = MAX(updated_at, ?)
-               WHERE thread_id = ? AND status = 'OPEN'`
+               WHERE thread_id = ? AND status IN ('OPEN', 'CLAIMED')`
             )
-            .run(envelope.from, JSON.stringify(merged), now, envelope.threadId);
+            .run(effectiveClaimer, JSON.stringify(merged), now, envelope.threadId);
         } else {
           this.db
             .prepare(
@@ -1410,6 +1437,35 @@ export class MessageStore {
     return rowToStoredMessage(updated);
   }
 
+  revertTaskClaim(threadId: string, claimantNpub: string): void {
+    this.db
+      .prepare(
+        `UPDATE tasks
+         SET status = 'OPEN', claimed_by_npub = NULL, updated_at = ?
+         WHERE thread_id = ? AND status = 'CLAIMED' AND claimed_by_npub = ?`
+      )
+      .run(Date.now(), threadId, claimantNpub);
+  }
+
+  markTaskDoneLocally(
+    threadId: string,
+    byNpub: string,
+    result: string
+  ): SwarmTask | null {
+    const now = Date.now();
+    this.db
+      .prepare(
+        `UPDATE tasks
+         SET status = 'DONE',
+             claimed_by_npub = COALESCE(claimed_by_npub, ?),
+             result = COALESCE(result, ?),
+             updated_at = MAX(updated_at, ?)
+         WHERE thread_id = ?`
+      )
+      .run(byNpub, result, now, threadId);
+    return this.getTask(threadId);
+  }
+
   /**
    * Returns full human-viewable timeline with a peer (inbound + outbound +
    * quarantined cards) for the local messaging UI. Does NOT mark messages as
@@ -1421,11 +1477,11 @@ export class MessageStore {
         `SELECT * FROM messages
          WHERE (from_npub = ? OR to_npub = ?)
            AND status IN ('accepted', 'quarantined', 'rejected_max_hops')
-         ORDER BY timestamp ASC
+         ORDER BY timestamp DESC
          LIMIT ?`
       )
       .all(peerNpub, peerNpub, limit) as MessageRow[];
-    return rows.map(rowToStoredMessage);
+    return rows.reverse().map(rowToStoredMessage);
   }
 
   getPeerSummaries(): PeerSummary[] {

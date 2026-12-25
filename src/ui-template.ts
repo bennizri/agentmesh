@@ -1658,7 +1658,8 @@ function escapeHtml(str) {
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 async function refreshState() {
@@ -1950,10 +1951,25 @@ async function loadMessages(npub) {
   av.innerHTML = escapeHtml(initials(contact.name)) + '<span class="presence ' + (contact.blocked ? "off" : "on") + '"></span>';
 
   document.getElementById("chatPeerName").textContent = contact.name;
-  document.getElementById("chatPeerTrust").innerHTML =
+  const trustEl = document.getElementById("chatPeerTrust");
+  trustEl.innerHTML =
     contact.trust === "TRUSTED_SWARM"
-      ? '<span class="pill pill-swarm">TRUSTED SWARM</span>'
-      : '<span class="pill pill-colleague">COLLEAGUE</span>';
+      ? '<span class="pill pill-swarm" style="cursor:pointer;" title="לחץ להחליף ל-COLLEAGUE">TRUSTED SWARM ⇄</span>'
+      : '<span class="pill pill-colleague" style="cursor:pointer;" title="לחץ לשדרג ל-TRUSTED_SWARM">COLLEAGUE ⇄</span>';
+  trustEl.onclick = async () => {
+    const nextTrust = contact.trust === "TRUSTED_SWARM" ? "COLLEAGUE" : "TRUSTED_SWARM";
+    const msg =
+      nextTrust === "TRUSTED_SWARM"
+        ? "לשדרג את " + contact.name + " ל-TRUSTED_SWARM? משימות Swarm ממנו יתקבלו בלי הסגר."
+        : "להחזיר את " + contact.name + " ל-COLLEAGUE? משימות TASK ממנו ייעצרו בהסגר לאישור שלך.";
+    if (!confirm(msg)) return;
+    await api("/api/contacts/" + encodeURIComponent(contact.npub), {
+      method: "PATCH",
+      body: JSON.stringify({ trust: nextTrust }),
+    });
+    showToast("רמת האמון של " + contact.name + " עודכנה ל-" + nextTrust);
+    await refreshState();
+  };
   document.getElementById("chatPeerNpub").textContent = shortNpub(contact.npub);
 
   const knobConn = document.getElementById("knobPeerConn");
@@ -2278,8 +2294,7 @@ function handleDecodedQr(rawValue) {
   document.getElementById("joinLinkInput").value = val;
   setJoinTab("paste");
   document.getElementById("scanStatus").textContent = "";
-  showToast("קוד QR זוהה! לוחץ התחבר...");
-  document.getElementById("btnConfirmJoin").click();
+  showToast("קוד QR זוהה! בדוק את הקישור ולחץ התחבר עכשיו.");
   return true;
 }
 

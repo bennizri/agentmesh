@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -210,8 +211,14 @@ export function saveConfig(
   homeDir: string = getNodeHome()
 ): void {
   fs.mkdirSync(homeDir, { recursive: true, mode: 0o700 });
+  try {
+    fs.chmodSync(homeDir, 0o700);
+  } catch {
+    // ignore on platforms without POSIX chmod
+  }
   const configPath = getConfigPath(homeDir);
-  const tmpPath = `${configPath}.tmp`;
+  const suffix = `${process.pid}.${crypto.randomBytes(4).toString("hex")}`;
+  const tmpPath = `${configPath}.${suffix}.tmp`;
   fs.writeFileSync(tmpPath, JSON.stringify(config, null, 2) + "\n", {
     encoding: "utf-8",
     mode: 0o600,
@@ -411,15 +418,43 @@ export interface AddContactOptions {
   trust: TrustLevel;
   tags?: string[];
   requireApproval?: boolean;
+  /** When false (used by remote pairing), never overwrite an unrelated contact on name collision. */
+  matchByName?: boolean;
   homeDir?: string;
+}
+
+function sanitizeContactName(raw: string): string {
+  return raw
+    .replace(/[\r\n\t\u0000-\u001f\u007f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 64);
+}
+
+function makeUniqueContactName(
+  desired: string,
+  contacts: Contact[],
+  excludeNpub: string
+): string {
+  const taken = new Set(
+    contacts
+      .filter((c) => c.npub !== excludeNpub)
+      .map((c) => c.name.toLowerCase())
+  );
+  if (!taken.has(desired.toLowerCase())) return desired;
+  for (let n = 2; n < 1000; n++) {
+    const candidate = `${desired} (${n})`;
+    if (!taken.has(candidate.toLowerCase())) return candidate;
+  }
+  return `${desired}-${excludeNpub.slice(5, 11)}`;
 }
 
 export function addContact(options: AddContactOptions): Contact {
   const homeDir = options.homeDir ?? getNodeHome();
   const config = loadConfig(homeDir);
 
-  const name = options.name.trim();
-  if (!name) {
+  const baseName = sanitizeContactName(options.name);
+  if (!baseName) {
     throw new Error("Contact name cannot be empty.");
   }
 
@@ -437,8 +472,19 @@ export function addContact(options: AddContactOptions): Contact {
     throw new Error("Cannot add your own node npub as a contact.");
   }
 
+  const matchByName = options.matchByName !== false;
+  const existingIndex = config.contacts.findIndex((c) =>
+    matchByName
+      ? c.npub === trimmedNpub || c.name.toLowerCase() === baseName.toLowerCase()
+      : c.npub === trimmedNpub
+  );
+
+  const finalName = matchByName
+    ? baseName
+    : makeUniqueContactName(baseName, config.contacts, trimmedNpub);
+
   const contact: Contact = {
-    name,
+    name: finalName,
     npub: trimmedNpub,
     trust: options.trust,
     tags: options.tags ?? [],
@@ -446,12 +492,6 @@ export function addContact(options: AddContactOptions): Contact {
     requireApproval: options.requireApproval === true,
     addedAt: Date.now(),
   };
-
-  const existingIndex = config.contacts.findIndex(
-    (c) =>
-      c.npub === trimmedNpub ||
-      c.name.toLowerCase() === name.toLowerCase()
-  );
 
   const existing = config.contacts[existingIndex];
   if (existing) {

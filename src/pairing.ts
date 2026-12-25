@@ -14,12 +14,46 @@ import { stripRelayCredentials } from "./relay-validate.js";
 export const INVITE_PREFIX = "agentmesh://pair/";
 export const DEFAULT_INVITE_TTL_MINUTES = 15;
 
+export function isSafeInviteRelayUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    const host = parsed.hostname.toLowerCase();
+    if (!host || host === "0.0.0.0" || host.startsWith("169.254.")) {
+      return false;
+    }
+    const isLoopback = host === "127.0.0.1" || host === "localhost" || host === "[::1]";
+    if (parsed.protocol === "wss:") {
+      return !isLoopback;
+    }
+    // Allow plain ws:// ONLY for loopback (local testing/dev)
+    if (parsed.protocol === "ws:") {
+      return isLoopback;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+const SafeRelayUrlSchema = z
+  .string()
+  .min(5)
+  .max(256)
+  .refine(isSafeInviteRelayUrl, "Invalid or unsafe invite relay URL");
+
+const SafePeerNameSchema = z
+  .string()
+  .min(1)
+  .max(64)
+  .transform((v) => v.replace(/[\r\n\t\u0000-\u001f\u007f]/g, " ").trim())
+  .refine((v) => v.length > 0, "Peer name cannot be empty");
+
 export const InviteTokenPayloadSchema = z.object({
   v: z.literal(1),
   npub: z.string().startsWith("npub1"),
-  name: z.string().min(1).max(64),
+  name: SafePeerNameSchema,
   tags: z.array(z.string().max(48)).max(20).default([]),
-  relays: z.array(z.string().min(5)).min(1).max(10),
+  relays: z.array(SafeRelayUrlSchema).min(1).max(10),
   code: z.string().min(16).max(128),
   expiresAt: z.number().int().positive(),
 });
@@ -31,7 +65,7 @@ export const PairHandshakeSchema = z.discriminatedUnion("type", [
     type: z.literal("PAIR_REQUEST"),
     code: z.string().min(16).max(128),
     npub: z.string().startsWith("npub1"),
-    name: z.string().min(1).max(64),
+    name: SafePeerNameSchema,
     tags: z.array(z.string().max(48)).max(20).default([]),
     timestamp: z.number().int().positive(),
   }),
@@ -39,7 +73,7 @@ export const PairHandshakeSchema = z.discriminatedUnion("type", [
     type: z.literal("PAIR_ACCEPTED"),
     code: z.string().min(16).max(128),
     npub: z.string().startsWith("npub1"),
-    name: z.string().min(1).max(64),
+    name: SafePeerNameSchema,
     tags: z.array(z.string().max(48)).max(20).default([]),
     timestamp: z.number().int().positive(),
   }),

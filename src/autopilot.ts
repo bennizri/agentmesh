@@ -15,7 +15,7 @@ import {
   resolveClaudeBinary,
   supportsReadOnlyTools,
 } from "./providers.js";
-import { frameUntrustedPayload } from "./security.js";
+import { frameUntrustedPayload, sanitizeDisplayName } from "./security.js";
 import type { AutopilotJob, ClaimedAutopilotWork, MessageStore, StoredMessage } from "./storage.js";
 
 export { createClaudeCliResponder, resolveClaudeBinary };
@@ -228,7 +228,22 @@ export class AutopilotEngine {
       return;
     }
 
-    const senderName = senderContact?.name ?? msg.fromNpub;
+    const latestContact = findContactByNpub(msg.fromNpub, config);
+    if (!latestContact || latestContact.blocked) {
+      const reason = !latestContact
+        ? "Recipient contact was removed; aborting autopilot reply."
+        : `Recipient contact "${latestContact.name}" is blocked; aborting autopilot reply.`;
+      if (job) {
+        this.store.recordAutopilotJobError(msg.id, reason, {
+          maxAttempts: this.maxAttempts,
+          permanent: true,
+        });
+      }
+      return;
+    }
+
+    const activeContact = latestContact;
+    const senderName = sanitizeDisplayName(activeContact.name || msg.fromNpub);
 
     try {
       let prepared: PreparedOutboundMessage;
@@ -273,7 +288,7 @@ export class AutopilotEngine {
           }
         }
 
-        const trust = senderContact?.trust ?? "UNKNOWN";
+        const trust = activeContact.trust;
         // COLLEAGUE peers are ALWAYS zero-tools (cannot read files or run shell commands)
         const { responder, providerLabel, provider } = this.resolveResponder(config);
         const allowReadOnlyTools =
@@ -296,16 +311,24 @@ export class AutopilotEngine {
           history.length > 1
             ? history
                 .filter((h) => h.id !== msg.id)
-                .map(
-                  (h) =>
-                    `[${h.direction === "outbound" ? config.name : senderName} · ${h.type}]: ${h.payload}`
+                .map((h) =>
+                  h.direction === "outbound"
+                    ? `[${config.name} (you) · ${h.type}]: ${h.payload}`
+                    : frameUntrustedPayload({
+                        senderName,
+                        senderNpub: h.fromNpub,
+                        trust,
+                        type: h.type,
+                        payload: h.payload,
+                      })
                 )
                 .join("\n")
             : "";
 
         const remainingHops = Math.max(0, msg.maxHops - (msg.hops + 1));
+        const hostNote = trust === "TRUSTED_SWARM" ? ` on host "${os.hostname()}"` : "";
         const systemPrompt = [
-          `You are the AgentMesh AI node "${config.name}" on host "${os.hostname()}".`,
+          `You are the AgentMesh AI node "${config.name}"${hostNote}.`,
           `Current local time: ${new Date().toISOString()}.`,
           `You are collaborating over an encrypted NIP-44 P2P channel with peer "${senderName}" (trust: ${trust}).`,
           `Remaining hops after this reply: ${remainingHops} (maxHops=${msg.maxHops}).`,

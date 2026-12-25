@@ -34,6 +34,7 @@ export interface AgentMeshRelayOptions {
   maxClients?: number;
   maxSubsPerClient?: number;
   maxEventsPerMinute?: number;
+  maxReqsPerMinute?: number;
   maxStoredEvents?: number;
   onLog?: (line: string) => void;
 }
@@ -70,7 +71,9 @@ function buildRuntime(options: AgentMeshRelayOptions, store: RelayStore): RelayR
     maxClients: Math.max(1, options.maxClients ?? 100),
     maxSubsPerClient: Math.max(1, options.maxSubsPerClient ?? 32),
     maxEventsPerMinute: Math.max(1, options.maxEventsPerMinute ?? 120),
+    maxReqsPerMinute: Math.max(1, options.maxReqsPerMinute ?? 120),
     rateLimiter: new PeerRateLimiter(60_000),
+    reqRateLimiter: new PeerRateLimiter(60_000),
     clientSubs: new Map(),
     startedAt: Date.now(),
   };
@@ -109,10 +112,9 @@ function attachUpgradeHandler(
 }
 
 function attachWsHandlers(wss: WebSocketServer, rt: RelayRuntime): void {
-  let clientSeq = 0;
-  wss.on("connection", (ws) => {
+  wss.on("connection", (ws, req) => {
     const subs = new Map<string, RelayFilter[]>();
-    const clientKey = `client:${++clientSeq}`;
+    const clientKey = `ip:${req.socket.remoteAddress ?? "unknown"}`;
     rt.clientSubs.set(ws, subs);
 
     ws.on("message", (raw) => {

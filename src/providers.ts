@@ -51,6 +51,39 @@ export interface ProviderDetection {
   detail: string;
 }
 
+const LOCAL_HTTP_URL_RE = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/i;
+
+export const ALLOWED_UI_API_KEY_ENVS: ReadonlySet<string> = new Set([
+  "OPENAI_API_KEY",
+  "OPENROUTER_API_KEY",
+  "ANTHROPIC_API_KEY",
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "GROQ_API_KEY",
+  "TOGETHER_API_KEY",
+  "MISTRAL_API_KEY",
+  "DEEPSEEK_API_KEY",
+  "OLLAMA_API_KEY",
+]);
+
+export function isAllowedUiApiKeyEnv(envName: string): boolean {
+  const trimmed = envName.trim();
+  return (
+    ALLOWED_UI_API_KEY_ENVS.has(trimmed) ||
+    /^AGENTMESH_[A-Z0-9_]+$/.test(trimmed)
+  );
+}
+
+export function isSafeOpenAiBaseUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol === "https:") return true;
+    return parsed.protocol === "http:" && LOCAL_HTTP_URL_RE.test(rawUrl);
+  } catch {
+    return false;
+  }
+}
+
 export function detectAvailableProviders(
   config?: AutopilotConfig
 ): ProviderDetection[] {
@@ -73,8 +106,7 @@ export function detectAvailableProviders(
   const apiKeyEnv = config?.apiKeyEnv || "OPENAI_API_KEY";
   const hasOpenAiKey = Boolean(process.env[apiKeyEnv]);
   const isLocalBase = Boolean(
-    config?.baseUrl &&
-      /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?/i.test(config.baseUrl)
+    config?.baseUrl && LOCAL_HTTP_URL_RE.test(config.baseUrl)
   );
 
   return [
@@ -132,7 +164,7 @@ export function createOpenAiCompatibleResponder(options?: {
 
   return async (ctx: AutopilotResponderContext): Promise<string> => {
     const apiKey = process.env[apiKeyEnv];
-    const isLocal = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?/i.test(baseUrl);
+    const isLocal = LOCAL_HTTP_URL_RE.test(baseUrl);
     if (!apiKey && !isLocal) {
       throw new Error(
         `Missing API key in environment variable "${apiKeyEnv}" for OpenAI-compatible provider (${baseUrl}).`
