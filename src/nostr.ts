@@ -113,7 +113,12 @@ export interface SubscribeHandlers {
   onPairAccepted?: (contact: Contact) => void;
   onDropped?: (
     senderNpub: string,
-    code: "UNKNOWN_SENDER" | "CONTACT_BLOCKED" | "RATE_LIMITED" | "NODE_OFFLINE",
+    code:
+      | "UNKNOWN_SENDER"
+      | "CONTACT_BLOCKED"
+      | "SENT_WHILE_BLOCKED"
+      | "RATE_LIMITED"
+      | "NODE_OFFLINE",
     reason: string,
     eventId: string
   ) => void;
@@ -1002,11 +1007,12 @@ export class NostrClient {
 
       const senderContact = findContactByNpub(senderNpub, latestConfig);
 
-      // Layer 1: Network-edge strict allowlist & blocklist BEFORE decrypting
+      // Layer 1: Network-edge strict allowlist, blocklist & blocked-window cutoff BEFORE decrypting
       const access = evaluateSenderAccess(
         senderNpub,
         senderContact,
-        latestConfig.security
+        latestConfig.security,
+        event.created_at
       );
       if (access.action === "drop") {
         handlers.onDropped?.(senderNpub, access.code, access.reason, event.id);
@@ -1066,6 +1072,20 @@ export class NostrClient {
           validation.envelope,
           validation.code,
           validation.reason,
+          event.id
+        );
+        return;
+      }
+
+      // Sub-second precision check for messages sent right before unblock
+      if (
+        typeof senderContact?.acceptAfter === "number" &&
+        validation.envelope.timestamp < senderContact.acceptAfter
+      ) {
+        handlers.onDropped?.(
+          senderNpub,
+          "SENT_WHILE_BLOCKED",
+          `Dropped message from "${senderContact.name}" sent before unblock cutoff.`,
           event.id
         );
         return;

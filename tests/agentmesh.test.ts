@@ -1040,6 +1040,34 @@ describe("agentmesh MVP", () => {
       await new Promise((r) => setTimeout(r, 150));
       assert.ok(droppedCodes.includes("CONTACT_BLOCKED"));
       assert.equal(storeVictim.readMessages({ unreadOnly: true }).length, 0);
+
+      // 6. Unblocking sets acceptAfter so messages sent DURING the blocked window stay dropped
+      await new Promise((r) => setTimeout(r, 25));
+      setContactBlocked("colleague", false, homeVictim);
+
+      // Sync from relay: the message sent while blocked MUST NOT appear!
+      await clientVictim.syncNow({
+        maxWaitMs: 1_000,
+        handlers: {
+          onDropped: (_sender, code) => {
+            droppedCodes.push(code);
+          },
+        },
+      });
+      assert.equal(storeVictim.readMessages({ unreadOnly: true }).length, 0);
+      assert.ok(droppedCodes.includes("SENT_WHILE_BLOCKED"));
+
+      // A brand-new message sent AFTER unblocking IS accepted normally
+      await new Promise((r) => setTimeout(r, 25));
+      await clientColleague.sendMessage({
+        to: "victim",
+        type: "QUESTION",
+        payload: "Fresh message after unblock!",
+      });
+      await new Promise((r) => setTimeout(r, 150));
+      const afterUnblock = storeVictim.readMessages({ unreadOnly: true });
+      assert.equal(afterUnblock.length, 1);
+      assert.equal(afterUnblock[0]?.payload, "Fresh message after unblock!");
     } finally {
       clientVictim.close();
       clientColleague.close();
