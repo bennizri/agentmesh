@@ -14,6 +14,7 @@ import {
   type TrustLevel,
 } from "./identity.js";
 import { NostrClient } from "./nostr.js";
+import { sendDesktopNotification } from "./notify.js";
 import {
   createInviteLink,
   listActiveInvites,
@@ -28,6 +29,7 @@ export interface UiServerOptions {
   port?: number;
   host?: string;
   openBrowser?: boolean;
+  notifications?: boolean;
 }
 
 export interface RunningUiServer {
@@ -130,21 +132,60 @@ export async function startUiServer(
     }
   };
 
+  const notificationsEnabled =
+    options.notifications ?? (requestedPort !== 0);
+
   const subscribeHandlers = {
     onEose: () => {
       broadcast("state_changed", { reason: "relay_synced" });
     },
-    onMessage: (msg: unknown, contact: unknown) => {
+    onMessage: (msg: { type: string; payload: string; fromNpub: string }, contact?: { name: string }) => {
       broadcast("message", { msg, contact });
+      if (notificationsEnabled) {
+        sendDesktopNotification({
+          title: `AgentMesh · ${contact?.name ?? "New Peer"}`,
+          subtitle: msg.type,
+          body: msg.payload,
+          sound: false,
+        });
+      }
     },
-    onQuarantined: (msg: unknown, contact: unknown, code: string, reason: string) => {
+    onQuarantined: (
+      msg: { type: string; payload: string; fromNpub: string },
+      contact: { name: string } | undefined,
+      code: string,
+      reason: string
+    ) => {
       broadcast("quarantined", { msg, contact, code, reason });
+      if (notificationsEnabled) {
+        sendDesktopNotification({
+          title: "AgentMesh · ממתין לאישור שלך",
+          subtitle: `${contact?.name ?? "Peer"} שלח ${msg.type}`,
+          body: msg.payload,
+          sound: true,
+        });
+      }
     },
-    onPeerPaired: (contact: unknown) => {
+    onPeerPaired: (contact: { name: string; trust: string }) => {
       broadcast("paired", { contact });
+      if (notificationsEnabled) {
+        sendDesktopNotification({
+          title: "AgentMesh · חיבור חדש!",
+          subtitle: `${contact.name} (${contact.trust})`,
+          body: "החיבור אושר ונפתח בהצלחה.",
+          sound: true,
+        });
+      }
     },
-    onPairAccepted: (contact: unknown) => {
+    onPairAccepted: (contact: { name: string }) => {
       broadcast("pair_accepted", { contact });
+      if (notificationsEnabled) {
+        sendDesktopNotification({
+          title: "AgentMesh · החיבור אושר",
+          body: `${contact.name} אישר את בקשת החיבור שלך.`,
+          sound: false,
+        });
+      }
     },
     onDropped: (senderNpub: string, code: string, reason: string) => {
       broadcast("dropped", { senderNpub, code, reason });
