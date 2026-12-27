@@ -6,11 +6,15 @@ export interface WakeChat {
   chatId: string;
   /** The program that runs the chat, or 0 when it is not known. */
   hostPid: number;
+  /** Tells the program apart from a later one with the same pid. 0 when it is not known. */
+  hostStartedAt: number;
   watcherPid: number;
   token: string;
   transcriptPath: string;
   lastActive: number;
 }
+
+export type ProcessCheck = (pid: number, startedAt?: number) => boolean;
 
 export interface PendingMessage {
   id: string;
@@ -27,6 +31,9 @@ const BEFORE_FIRST_USE = "";
 /** Without a known program, a chat that was not used for this long counts as closed. */
 const UNKNOWN_HOST_MS = 12 * 60 * 60_000;
 
+/** Autopilot retries a job soon after its lease ends. After this long, nothing works on it. */
+export const ABANDONED_JOB_MS = 5 * 60_000;
+
 const PENDING_SQL = `
   SELECT m.id, m.thread_id AS threadId, m.type, m.from_npub AS fromNpub,
          m.created_at AS createdAt, n.chat_id AS notifiedChat
@@ -35,7 +42,7 @@ const PENDING_SQL = `
   WHERE m.direction = 'inbound' AND m.status = 'accepted' AND m.read = 0
     AND m.type != 'CLAIMED' AND m.created_at <= ?
     AND (n.chat_id IS NULL OR n.chat_id != '${BEFORE_FIRST_USE}')
-    AND NOT EXISTS (SELECT 1 FROM autopilot_jobs j WHERE j.message_id = m.id AND j.state != 'failed')
+    AND NOT EXISTS (SELECT 1 FROM autopilot_jobs j WHERE j.message_id = m.id AND (j.state = 'sent' OR (j.state != 'failed' AND j.lease_until > ?)))
     AND NOT (m.type = 'TASK' AND EXISTS (
       SELECT 1 FROM tasks t WHERE t.thread_id = m.thread_id AND t.status != 'OPEN'))
   ORDER BY m.created_at ASC`;
@@ -61,6 +68,7 @@ export class WakeStore {
           CREATE TABLE wake_chats (
             chat_id TEXT PRIMARY KEY,
             host_pid INTEGER NOT NULL,
+            host_started_at INTEGER NOT NULL,
             watcher_pid INTEGER NOT NULL,
             token TEXT NOT NULL,
             transcript_path TEXT NOT NULL,
@@ -81,8 +89,8 @@ export class WakeStore {
   register(chat: WakeChat): void {
     this.db
       .prepare(
-        `INSERT OR REPLACE INTO wake_chats (chat_id, host_pid, watcher_pid, token, transcript_path, last_active)
-         VALUES (@chatId, @hostPid, @watcherPid, @token, @transcriptPath, @lastActive)`
+        `INSERT OR REPLACE INTO wake_chats (chat_id, host_pid, host_started_at, watcher_pid, token, transcript_path, last_active)
+         VALUES (@chatId, @hostPid, @hostStartedAt, @watcherPid, @token, @transcriptPath, @lastActive)`
       )
       .run(chat);
   }
@@ -95,17 +103,27 @@ export class WakeStore {
     this.db.prepare("DELETE FROM wake_chats WHERE chat_id = ?").run(chatId);
   }
 
-  openChats(alive: (pid: number) => boolean): WakeChat[] {
-    return this.chats().filter((chat) =>
-      chat.hostPid ? alive(chat.hostPid) : Date.now() - chat.lastActive < UNKNOWN_HOST_MS
-    );
+  /** Makes every watcher stop. */
+  removeAll(): void {
+    this.db.prepare("DELETE FROM wake_chats").run();
+  }
+
+  /** Also forgets the chats that closed. */
+  openChats(alive: ProcessCheck): WakeChat[] {
+    return this.chats().filter((chat) => {
+      const open = chat.hostPid
+        ? alive(chat.hostPid, chat.hostStartedAt)
+        : Date.now() - chat.lastActive < UNKNOWN_HOST_MS;
+      if (!open) this.remove(chat.chatId);
+      return open;
+    });
   }
 
   /** Most recently used first. */
   chats(): WakeChat[] {
     return this.db
       .prepare(
-        `SELECT chat_id AS chatId, host_pid AS hostPid, watcher_pid AS watcherPid, token,
+        `SELECT chat_id AS chatId, host_pid AS hostPid, host_started_at AS hostStartedAt, watcher_pid AS watcherPid, token,
                 transcript_path AS transcriptPath, last_active AS lastActive
          FROM wake_chats ORDER BY last_active DESC, rowid DESC`
       )
@@ -113,7 +131,7 @@ export class WakeStore {
   }
 
   pending(arrivedBefore: number): PendingMessage[] {
-    return this.db.prepare(PENDING_SQL).all(arrivedBefore) as PendingMessage[];
+    return this.db.prepare(PENDING_SQL).all(arrivedBefore, Date.now() - ABANDONED_JOB_MS) as PendingMessage[];
   }
 
   /** False when another chat was told about the message in the meantime. */

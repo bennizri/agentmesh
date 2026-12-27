@@ -101,8 +101,19 @@ export function installedEvents({ file, events }: WakeTarget): string[] {
   );
 }
 
+/** Hooks hold full paths, which go stale when Node or AgentMesh moves. */
+function hasMissingFiles({ file, events }: WakeTarget): boolean {
+  const hooks = (readSettings(file).hooks ?? {}) as Record<string, HookGroup[]>;
+  return events
+    .flatMap((event) => (hooks[event] ?? []).flatMap((group) => group.hooks ?? []))
+    .map((hook) => hook.command ?? "")
+    .filter((command) => OURS.test(command) && !command.includes("\\'"))
+    .flatMap((command) => [...command.matchAll(/'([^']+)'|"([^"]+)"/g)].map((match) => match[1] ?? match[2] ?? ""))
+    .some((quoted) => !fs.existsSync(quoted));
+}
+
 export function isInstalled(target: WakeTarget): boolean {
-  return installedEvents(target).length === target.events.length;
+  return installedEvents(target).length === target.events.length && !hasMissingFiles(target);
 }
 
 /** Adds the hooks, or updates them. Every other setting stays as it was. */

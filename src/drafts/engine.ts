@@ -5,7 +5,7 @@ import { createProviderResponder, withInstalledProvider } from "../providers.js"
 import { writeReply, type AutopilotResponder } from "../reply-writer.js";
 import type { MessageStore, StoredMessage } from "../storage.js";
 import { isAlive } from "../wake/processes.js";
-import { WakeStore } from "../wake/store.js";
+import { WakeStore, type ProcessCheck } from "../wake/store.js";
 import { DraftStore, type Draft } from "./store.js";
 
 const DAY_MS = 24 * 60 * 60_000;
@@ -19,7 +19,7 @@ export interface DraftEngineOptions {
   pollMs?: number;
   /** Time for an open chat or a waiting agent to take the message first. */
   settleMs?: number;
-  alive?: (pid: number) => boolean;
+  alive?: ProcessCheck;
 }
 
 /**
@@ -80,7 +80,8 @@ export class DraftEngine {
   write(messageId: string): boolean {
     const message = this.options.store.getMessageById(messageId);
     if (!message || message.direction !== "inbound" || message.status !== "accepted") return false;
-    if (message.hops >= message.maxHops || !this.contactOf(message) || !this.drafts.begin(messageId)) return false;
+    if (message.hops >= message.maxHops || !this.contactOf(message)) return false;
+    if (this.drafts.isAnswered(messageId) || !this.drafts.begin(messageId)) return false;
     this.options.onChange?.();
     this.queued += 1;
     this.writing = this.writing
@@ -90,6 +91,12 @@ export class DraftEngine {
         this.queued -= 1;
       });
     return true;
+  }
+
+  /** Like `write`, for a click: says why nothing will be written. */
+  request(messageId: string): void {
+    if (this.drafts.isAnswered(messageId)) throw new Error("This was already answered.");
+    if (!this.write(messageId)) throw new Error("A suggestion cannot be written for this message now.");
   }
 
   /** Waits for the drafts that are being written. */
@@ -106,18 +113,20 @@ export class DraftEngine {
     if (this.drafts.isAnswered(messageId)) throw new Error("This question was already answered.");
     if (!this.contactOf(message)) throw new Error("This contact is disconnected.");
     if (!this.drafts.move(messageId, ["ready"], "sending", { text })) throw new Error("This draft was already handled.");
+    let sentId: string;
     try {
-      await this.options.nostr.sendMessage({
+      const sent = await this.options.nostr.sendMessage({
         to: message.fromNpub,
         type: draft.replyType,
         payload: text.trim(),
         threadId: message.threadId,
       });
+      sentId = sent.envelope.id;
     } catch (err) {
       this.drafts.move(messageId, ["sending"], "ready");
       throw err;
     }
-    this.drafts.move(messageId, ["sending"], "sent");
+    this.drafts.markSent(messageId, sentId);
     this.options.store.markMessageRead(messageId);
     this.options.onChange?.();
   }

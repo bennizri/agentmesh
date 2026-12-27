@@ -35,9 +35,8 @@ export function describeState(state: ServiceState): string {
 async function installService(options: ServiceOptions): Promise<void> {
   const homeDir = getNodeHome();
   loadConfig(homeDir); // Fail now, not in a restart loop, when the node is not initialized.
-  const spec = buildServiceSpec(homeDir, options);
-  setAutopilotEnabled(true, homeDir);
-  await installAndReport(createServiceManager(homeDir), spec);
+  await installAndReport(createServiceManager(homeDir), buildServiceSpec(homeDir, options));
+  setAutopilotEnabled(true, homeDir); // Only now: a failed install must not start automatic replies.
   console.log('Replies:    sent automatically. To approve them first, choose it at the top of "agentmesh ui".');
 }
 

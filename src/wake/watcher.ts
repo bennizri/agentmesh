@@ -5,8 +5,8 @@ import { findContactByNpub, getDatabasePath, loadConfig, type NodeConfig } from 
 import { sanitizeDisplayName } from "../security.js";
 import { MessageStore } from "../storage.js";
 import { isWorkerRunning } from "../worker/lock.js";
-import { isAlive } from "./processes.js";
-import { WakeStore, type PendingMessage, type WakeChat } from "./store.js";
+import { isAlive, processStartedAt } from "./processes.js";
+import { WakeStore, type PendingMessage, type ProcessCheck, type WakeChat } from "./store.js";
 
 export interface WatchOptions {
   homeDir: string;
@@ -19,7 +19,7 @@ export interface WatchOptions {
   settleMs?: number;
   /** How long a message waits for its own chat when that chat is busy. */
   busyMs?: number;
-  alive?: (pid: number) => boolean;
+  alive?: ProcessCheck;
 }
 
 const WORKER_CHECK_MS = 30_000;
@@ -77,7 +77,15 @@ export class Watcher {
     new MessageStore(dbPath).close(); // creates the tables this reads
     this.store = new WakeStore(dbPath);
     const { chatId, hostPid, watcherPid, transcriptPath } = this.options;
-    this.store.register({ chatId, hostPid, watcherPid, token: this.token, transcriptPath, lastActive: Date.now() });
+    this.store.register({
+      chatId,
+      hostPid,
+      hostStartedAt: processStartedAt(hostPid),
+      watcherPid,
+      token: this.token,
+      transcriptPath,
+      lastActive: Date.now(),
+    });
   }
 
   /** Waits for the next wake-up. Null when this chat closed or a newer watcher took over. */
@@ -87,10 +95,7 @@ export class Watcher {
       const mine = this.store.chats().find((chat) => chat.chatId === chatId);
       if (mine?.token !== this.token) return null;
       const open = this.store.openChats(alive);
-      if (!open.some((chat) => chat.chatId === chatId)) {
-        this.store.remove(chatId);
-        return null;
-      }
+      if (!open.some((chat) => chat.chatId === chatId)) return null;
       const pending = this.store.pending(Date.now() - this.options.settleMs);
       if (pending.length > 0) {
         const config = loadConfig(homeDir);

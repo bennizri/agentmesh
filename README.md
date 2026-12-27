@@ -290,7 +290,7 @@ At the top of `agentmesh ui`, choose one of two modes. The first one is the defa
 
 Both modes work with every AI provider, so they also cover people who work in Gemini or Cursor. The provider is Claude by default; if it is not installed, another installed one (Codex or Gemini) is used. Choose it in the health window of `agentmesh ui`. There is no Cursor provider: a computer with only Cursor needs an API key or a custom command.
 
-- Suggestions and background answers need `agentmesh ui` to be running. `agentmesh service install` also answers in the background, and turns "for me" on. Choosing "after my approval" stops the service from answering.
+- Suggestions and background answers need `agentmesh ui` to be running. `agentmesh service install` also answers in the background, and turns "for me" on. Choosing "after my approval" stops the service from answering. A service installed before this choice existed keeps answering until you choose.
 - Suggestions are written for `QUESTION`s only and count toward the daily limit per contact.
 - In a chat, asking first is an instruction to the agent, not a lock on `send_message`. In `agentmesh ui` nothing is sent without your click.
 - The worker still reports the tasks it did by itself.

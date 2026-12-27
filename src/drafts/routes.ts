@@ -16,14 +16,15 @@ export async function handleDraftRequest(
   const match = ROUTE.exec(pathname);
   if (!match) return null;
   const messageId = decodeURIComponent(match[1] ?? "");
-  if (match[2] === "write") {
-    return { status: 202, body: { writing: engine.write(messageId) } };
-  }
   if (match[2] === "discard") {
     return { status: 200, body: { discarded: engine.discard(messageId) } };
   }
   const body = await readBody();
   try {
+    if (match[2] === "write") {
+      engine.request(messageId);
+      return { status: 202, body: { writing: true } };
+    }
     await engine.send(messageId, typeof body.text === "string" ? body.text : "");
     return { status: 200, body: { sent: true } };
   } catch (err) {

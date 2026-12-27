@@ -31,6 +31,8 @@ const AUTOPILOT_TRIGGER_TYPES: ReadonlySet<MessageType> = new Set([
   "TASK",
 ]);
 
+const NEEDS_APPROVAL = "Not sent: replies now wait for your approval.";
+
 /** Autopilot never starts answering a question older than this, wherever it was found. */
 export const MAX_QUESTION_AGE_MS = 24 * 60 * 60 * 1_000;
 
@@ -77,6 +79,8 @@ export class AutopilotEngine {
   private readonly onLog?: AutopilotOptions["onLog"];
 
   private readonly inFlightIds = new Set<string>();
+  /** Messages the user asked the AI to answer, which is an approval by itself. */
+  private readonly requestedIds = new Set<string>();
   private queue: Promise<void> = Promise.resolve();
   private pollTimer: NodeJS.Timeout | null = null;
   private pollSinceTimestamp = 0;
@@ -126,7 +130,7 @@ export class AutopilotEngine {
   enqueue(
     msg: StoredMessage,
     senderContact?: Contact,
-    options?: { skipDbClaim?: boolean; existingJob?: AutopilotJob }
+    options?: { skipDbClaim?: boolean; existingJob?: AutopilotJob; requestedByUser?: boolean }
   ): boolean {
     if (!this.shouldHandle(msg)) {
       return false;
@@ -144,10 +148,12 @@ export class AutopilotEngine {
     }
 
     this.inFlightIds.add(msg.id);
+    if (options?.requestedByUser) this.requestedIds.add(msg.id);
     this.queue = this.queue
       .then(() => this.processWork({ message: msg, job }, senderContact))
       .finally(() => {
         this.inFlightIds.delete(msg.id);
+        this.requestedIds.delete(msg.id);
       })
       .catch(() => {
         // Keep queue alive after errors
@@ -166,6 +172,7 @@ export class AutopilotEngine {
     if (this.followReplyMode && !config.security.autopilotEnabled) {
       // Messages from this time belong to the user, also after automatic replies are turned on.
       this.pollSinceTimestamp = Date.now();
+      this.store.failExpiredAutopilotJobs(NEEDS_APPROVAL);
       return 0;
     }
 
@@ -214,6 +221,17 @@ export class AutopilotEngine {
     await this.queue;
   }
 
+  /** The user can switch to "after my approval" while replies are queued or being written. */
+  private stoppedByReplyMode(msg: StoredMessage): boolean {
+    if (!this.followReplyMode || this.requestedIds.has(msg.id)) return false;
+    if (this.nostr.refreshConfig().security.autopilotEnabled) return false;
+    if (this.store.getAutopilotJob(msg.id)) {
+      this.store.recordAutopilotJobError(msg.id, NEEDS_APPROVAL, { maxAttempts: this.maxAttempts, permanent: true });
+    }
+    this.onLog?.(`[autopilot] ${NEEDS_APPROVAL}`);
+    return true;
+  }
+
   private async processWork(
     work: { message: StoredMessage; job?: AutopilotJob },
     senderContact?: Contact
@@ -225,6 +243,8 @@ export class AutopilotEngine {
     if (!config.security.connectionEnabled) {
       return;
     }
+
+    if (this.stoppedByReplyMode(msg)) return;
 
     const latestContact = findContactByNpub(msg.fromNpub, config);
     if (!latestContact || latestContact.blocked) {
@@ -319,16 +339,7 @@ export class AutopilotEngine {
           allowReadOnlyTools,
         });
 
-        const switchedToApproval =
-          this.followReplyMode &&
-          config.security.autopilotEnabled &&
-          !this.nostr.refreshConfig().security.autopilotEnabled;
-        if (switchedToApproval) {
-          const reason = "Not sent: replies now wait for your approval.";
-          if (job) this.store.recordAutopilotJobError(msg.id, reason, { maxAttempts: this.maxAttempts, permanent: true });
-          this.onLog?.(`[autopilot] ${reason}`);
-          return;
-        }
+        if (this.stoppedByReplyMode(msg)) return;
 
         // Prepare (DLP scan + NIP-44 encrypt + sign) and persist to outbox BEFORE publishing
         prepared = this.nostr.prepareSignedMessage({

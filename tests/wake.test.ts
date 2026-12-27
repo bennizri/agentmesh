@@ -8,7 +8,7 @@ import { addContact, getDatabasePath, initIdentity, setAutopilotEnabled, setCont
 import type { MessageType } from "../src/protocol.js";
 import { MessageStore } from "../src/storage.js";
 import { watchCodexChat } from "../src/wake/codex.js";
-import { findCodexHost, isOpenChat, type ProcessLookup } from "../src/wake/processes.js";
+import { findCodexHost, isAlive, isOpenChat, processStartedAt, type ProcessLookup } from "../src/wake/processes.js";
 import { buildHookCommand, installHooks, isInstalled, uninstallHooks, wakeTargets, type WakeTarget } from "../src/wake/settings.js";
 import { watchInbox } from "../src/wake/watcher.js";
 import { acquireWorkerLock } from "../src/worker/lock.js";
@@ -275,7 +275,17 @@ describe("open chat detection", () => {
   it("finds the Codex program behind a hook, but not one-shot runs", () => {
     assert.equal(findCodexHost(9, processes({ 9: [5, "sh -c x"], 5: [1, "/opt/codex/bin/codex resume"] })), 5);
     assert.equal(findCodexHost(5, processes({ 5: [1, "/usr/bin/codex exec do it"] })), null);
+    assert.equal(findCodexHost(5, processes({ 5: [1, "codex -m gpt-5 exec do it"] })), null);
+    assert.equal(findCodexHost(5, processes({ 5: [1, "codex please review and exec my changes"] })), 5);
     assert.equal(findCodexHost(5, processes({})), 0);
+  });
+
+  it("reads real processes, and notices when a pid belongs to a later program", () => {
+    const started = processStartedAt(process.pid);
+    assert.ok(Math.abs(Date.now() - started) < 5 * 60_000);
+    assert.equal(isAlive(process.pid, started), true);
+    assert.equal(isAlive(process.pid, started - 60 * 60_000), false);
+    assert.equal(isOpenChat(process.pid, "cli"), !process.env.CLAUDECODE);
   });
 
   it("rejects one-shot, nested and unknown runs, which would hang", () => {
@@ -298,7 +308,6 @@ describe("wake hooks in settings.json", () => {
     fs.writeFileSync(file, JSON.stringify(original));
     installHooks(claude(file), "'/node' '/old/cli.js' wake watch");
     installHooks(claude(file), "'/node' '/new/cli.js' wake watch");
-    assert.equal(isInstalled(claude(file)), true);
     const settings = JSON.parse(fs.readFileSync(file, "utf8"));
     assert.equal(settings.model, "opus");
     assert.equal(settings.hooks.Stop.length, 2);
@@ -320,6 +329,16 @@ describe("wake hooks in settings.json", () => {
     fs.writeFileSync(real, "{ broken");
     assert.throws(() => installHooks(claude(link), "x wake watch"));
     assert.equal(fs.readFileSync(real, "utf8"), "{ broken");
+  });
+
+  it("notices hooks that point to files that are gone", () => {
+    const file = path.join(root, "settings.json");
+    const cli = path.join(root, "cli.js");
+    fs.writeFileSync(cli, "");
+    installHooks(claude(file), `'${process.execPath}' '${cli}' wake watch`);
+    assert.equal(isInstalled(claude(file)), true);
+    fs.rmSync(cli);
+    assert.equal(isInstalled(claude(file)), false);
   });
 
   it("uses Codex's own events and format", () => {

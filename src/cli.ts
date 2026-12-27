@@ -512,8 +512,9 @@ program
       if (opts.apiKeyEnv) providerConfig.apiKeyEnv = opts.apiKeyEnv;
       if (opts.customCmd) providerConfig.customCommand = opts.customCmd;
 
-      // Started by hand, this command means "answer for me". A service keeps the user's last choice.
-      if (process.stdin.isTTY) setAutopilotEnabled(true, homeDir);
+      // Started by hand, or by a service from before there was a choice, this command means
+      // "answer for me". Otherwise a service keeps the user's last choice.
+      if (process.stdin.isTTY || !config.security.replyModeChosen) setAutopilotEnabled(true, homeDir);
 
       const activeProvider = providerConfig.provider ?? withInstalledProvider(config.autopilot).provider;
       const activeModel = providerConfig.model ?? config.autopilot.model;

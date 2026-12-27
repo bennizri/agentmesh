@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { Command } from "commander";
-import { configExists, getNodeHome, loadConfig } from "../identity.js";
+import { configExists, getDatabasePath, getNodeHome, loadConfig } from "../identity.js";
+import { MessageStore } from "../storage.js";
 import { isOpenChat } from "./processes.js";
 import {
   buildHookCommand,
@@ -13,6 +14,7 @@ import {
   type WakeTarget,
 } from "./settings.js";
 import { handleCodexHook, watchCodexChat } from "./codex.js";
+import { WakeStore } from "./store.js";
 import { watchInbox } from "./watcher.js";
 
 /** Claude Code shows a background hook's stderr to the agent and wakes it on this exit code. */
@@ -51,10 +53,23 @@ export function ensureWakeInstalled(homeDir: string = getNodeHome()): void {
   }
 }
 
+/** Chats that are already open stop waiting too. */
+function stopWatchers(homeDir: string): void {
+  if (!fs.existsSync(getDatabasePath(homeDir))) return;
+  new MessageStore(getDatabasePath(homeDir)).close();
+  const store = new WakeStore(getDatabasePath(homeDir));
+  store.removeAll();
+  store.close();
+}
+
+function canWatch(homeDir: string): boolean {
+  return configExists(homeDir) && !fs.existsSync(optOutPath(homeDir));
+}
+
 async function runWatch(opts: { home?: string }): Promise<void> {
   const homeDir = opts.home ?? getNodeHome();
   const claudePid = Number(process.env.CLAUDE_PID);
-  if (!claudePid || !configExists(homeDir)) return;
+  if (!claudePid || !canWatch(homeDir)) return;
   if (!isOpenChat(claudePid, process.env.CLAUDE_CODE_ENTRYPOINT)) return;
   const input = JSON.parse(fs.readFileSync(0, "utf8")) as { transcript_path?: string };
   const notice = await watchInbox({
@@ -94,6 +109,7 @@ export function registerWakeCommands(program: Command): void {
       const homeDir = getNodeHome();
       const removed = usedTargets().filter(uninstallHooks).length > 0;
       if (fs.existsSync(homeDir)) fs.writeFileSync(optOutPath(homeDir), "");
+      stopWatchers(homeDir);
       console.log(removed ? "Wake-ups are off." : "Wake-ups were not installed. They stay off.");
     });
 
@@ -118,7 +134,7 @@ export function registerWakeCommands(program: Command): void {
     .option("--home <path>", "Node home")
     .action((opts: { home?: string }) => {
       const homeDir = opts.home ?? getNodeHome();
-      if (configExists(homeDir)) handleCodexHook(homeDir);
+      if (canWatch(homeDir)) handleCodexHook(homeDir);
     });
 
   wake

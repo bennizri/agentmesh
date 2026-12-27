@@ -586,7 +586,8 @@ export async function startUiServer(
           pathname.slice("/api/autopilot/retry/".length)
         );
         if (!nostr.refreshConfig().security.autopilotEnabled) {
-          sendJson(res, 200, { writing: drafts.write(messageId) });
+          drafts.request(messageId);
+          sendJson(res, 200, { writing: true });
           return;
         }
         const job = store.retryFailedAutopilotJob(messageId);
@@ -830,7 +831,7 @@ export async function startUiServer(
         const contact = nostr
           .refreshConfig()
           .contacts.find((c) => c.npub === msg.fromNpub);
-        const queued = autopilot.enqueue(msg, contact, { skipDbClaim: true });
+        const queued = autopilot.enqueue(msg, contact, { skipDbClaim: true, requestedByUser: true });
         sendJson(res, 202, { queued, messageId: msg.id });
         return;
       }

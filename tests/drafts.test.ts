@@ -92,7 +92,7 @@ describe("reply drafts", () => {
 
   it("leaves the question to an open chat, and to automatic replies", async () => {
     const wake = new WakeStore(getDatabasePath(home));
-    wake.register({ chatId: "claude:1", hostPid: 1, watcherPid: 1, token: "t", transcriptPath: "", lastActive: Date.now() });
+    wake.register({ chatId: "claude:1", hostPid: 1, watcherPid: 1, hostStartedAt: 0, token: "t", transcriptPath: "", lastActive: Date.now() });
     await draft();
     assert.equal(asked.length, 0);
     wake.remove("claude:1");
@@ -151,6 +151,55 @@ describe("reply drafts", () => {
     engine.poll();
     await engine.drain();
     assert.deepEqual(asked, [id]);
+  });
+
+  it("also stops replies that were still queued, but not one the user asked for", async () => {
+    setAutopilotEnabled(true, home);
+    let started = 0;
+    const autopilot = new AutopilotEngine({
+      nostr, store, followReplyMode: true,
+      responder: async () => {
+        started += 1;
+        setAutopilotEnabled(false, home);
+        return "reply";
+      },
+    });
+    receive();
+    receive();
+    receive();
+    autopilot.pollOnce(0);
+    await autopilot.drain();
+    assert.equal(started, 1);
+    assert.equal(outbound().length, 0);
+    const wanted = store.getMessageById(receive()) as StoredMessage;
+    autopilot.enqueue(wanted, undefined, { skipDbClaim: true, requestedByUser: true });
+    await autopilot.drain();
+    assert.equal(outbound().length, 1);
+  });
+
+  it("frees a question whose automatic reply was abandoned", async () => {
+    const id = receive();
+    store.claimSingleAutopilotJob(id, { leaseMs: -1 });
+    engine.poll();
+    assert.equal(asked.length, 0);
+    new AutopilotEngine({ nostr, store, followReplyMode: true, responder: async () => "x" }).pollOnce(0);
+    engine.poll();
+    await engine.drain();
+    assert.deepEqual(asked, [id]);
+  });
+
+  it("keeps the draft of a second question in the thread, and refuses one for an answered question", async () => {
+    const first = receive("QUESTION", "same");
+    const second = receive("QUESTION", "same");
+    engine.poll();
+    await engine.drain();
+    engine.poll();
+    await engine.drain();
+    await engine.send(first, "one");
+    assert.deepEqual(engine.open(peer).map((d) => d.messageId), [second]);
+    await engine.send(second, "two");
+    assert.throws(() => engine.request(second), /already answered/);
+    assert.equal(asked.length, 2);
   });
 
   it("keeps a running autopilot quiet until automatic replies are chosen", async () => {

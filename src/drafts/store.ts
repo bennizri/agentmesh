@@ -1,5 +1,6 @@
 import Database from "better-sqlite3";
 import type { MessageType } from "../protocol.js";
+import { ABANDONED_JOB_MS } from "../wake/store.js";
 
 export type DraftState = "writing" | "ready" | "failed" | "sending" | "sent" | "discarded";
 
@@ -16,9 +17,11 @@ const STUCK_MS = 5 * 60_000;
 
 const COLUMNS = "d.message_id AS messageId, d.state, d.reply_type AS replyType, d.text, d.error";
 
+/** A claim is no answer, and neither is an approved draft for another question in the thread. */
 const NOT_ANSWERED = `NOT EXISTS (
   SELECT 1 FROM messages o WHERE o.thread_id = m.thread_id AND o.direction = 'outbound'
-    AND o.created_at >= m.created_at)`;
+    AND o.type != 'CLAIMED' AND o.created_at >= m.created_at
+    AND NOT EXISTS (SELECT 1 FROM reply_drafts s WHERE s.sent_id = o.id AND s.message_id != m.id))`;
 
 /** Suggested replies that wait for the user's approval. Shares messages.db with MessageStore. */
 export class DraftStore {
@@ -44,6 +47,7 @@ export class DraftStore {
             reply_type TEXT NOT NULL DEFAULT 'ANSWER',
             text TEXT NOT NULL DEFAULT '',
             error TEXT,
+            sent_id TEXT,
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL
           );
@@ -63,10 +67,11 @@ export class DraftStore {
          WHERE m.direction = 'inbound' AND m.status = 'accepted' AND m.type = 'QUESTION'
            AND m.hops < m.max_hops AND m.created_at BETWEEN ? AND ? AND ${NOT_ANSWERED}
            AND NOT EXISTS (SELECT 1 FROM reply_drafts d WHERE d.message_id = m.id)
-           AND NOT EXISTS (SELECT 1 FROM autopilot_jobs j WHERE j.message_id = m.id AND j.state != 'failed')
+           AND NOT EXISTS (SELECT 1 FROM autopilot_jobs j WHERE j.message_id = m.id
+             AND (j.state = 'sent' OR (j.state != 'failed' AND j.lease_until > ?)))
          ORDER BY m.created_at ASC`
       )
-      .all(arrivedAfter, arrivedBefore) as Array<{ id: string }>;
+      .all(arrivedAfter, arrivedBefore, Date.now() - ABANDONED_JOB_MS) as Array<{ id: string }>;
     return rows.map((row) => row.id);
   }
 
@@ -93,6 +98,12 @@ export class DraftStore {
       )
       .run(to, values.text ?? null, values.replyType ?? null, values.error ?? null, Date.now(), messageId, ...from);
     return result.changes === 1;
+  }
+
+  markSent(messageId: string, sentId: string): void {
+    this.db
+      .prepare("UPDATE reply_drafts SET state = 'sent', sent_id = ?, updated_at = ? WHERE message_id = ?")
+      .run(sentId, Date.now(), messageId);
   }
 
   get(messageId: string): Draft | null {

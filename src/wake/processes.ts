@@ -12,19 +12,46 @@ const CHAT_ENTRYPOINTS = new Set(["cli", "t3-code", "claude-vscode", "claude-des
 
 const MAX_ANCESTORS = 30;
 
-export function isAlive(pid: number): boolean {
+/** The clock can be corrected after a program started, so start times are compared loosely. */
+const START_TOLERANCE_MS = 2 * 60_000;
+const START_CHECK_MS = 60_000;
+const startTimes = new Map<number, { startedAt: number; checkedAt: number }>();
+
+/** When the program started, or 0 when it is not known. */
+export function processStartedAt(pid: number): number {
+  if (process.platform === "win32") return 0;
+  try {
+    const text = execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
+      encoding: "utf8",
+      env: { ...process.env, LC_ALL: "C", TZ: "UTC" },
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    return Date.parse(`${text} UTC`) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** With `startedAt`, a new program that got the same pid does not count. Other users' programs never do. */
+export function isAlive(pid: number, startedAt: number = 0): boolean {
   try {
     process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code === "EPERM";
+  } catch {
+    return false;
   }
+  if (!startedAt) return true;
+  let known = startTimes.get(pid);
+  if (!known || Date.now() - known.checkedAt > START_CHECK_MS) {
+    known = { startedAt: processStartedAt(pid), checkedAt: Date.now() };
+    startTimes.set(pid, known);
+  }
+  return !known.startedAt || Math.abs(known.startedAt - startedAt) < START_TOLERANCE_MS;
 }
 
 const lookupWithPs: ProcessLookup = (pid) => {
   if (process.platform === "win32") return null;
   try {
-    const line = execFileSync("ps", ["-ww", "-o", "ppid=,args=", "-p", String(pid)], {
+    const line = execFileSync("ps", ["-ww", "-o", "ppid=", "-o", "args=", "-p", String(pid)], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
     }).trim();
@@ -70,6 +97,21 @@ export function isOpenChat(
   return true;
 }
 
+const CODEX_OPTIONS_WITH_VALUE = new Set([
+  "-c", "--config", "-m", "--model", "-p", "--profile", "-C", "--cd", "-s", "--sandbox", "-a", "--ask-for-approval",
+  "-i", "--image", "--enable", "--disable", "--remote", "--remote-auth-token-env", "--add-dir", "--local-provider",
+]);
+
+/** Only the first word that is not an option can be a subcommand. Later ones belong to the prompt. */
+function codexSubcommand(args: string[]): string | undefined {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i] ?? "";
+    if (CODEX_OPTIONS_WITH_VALUE.has(arg)) i += 1;
+    else if (!arg.startsWith("-")) return arg;
+  }
+  return undefined;
+}
+
 /**
  * The Codex process that runs the chat, 0 when it cannot be known (Windows), or null for
  * one-shot runs such as `codex exec`, which nobody can talk to.
@@ -81,7 +123,7 @@ export function findCodexHost(startPid: number, lookup: ProcessLookup = lookupWi
     if (!info) break;
     const [program = "", ...args] = info.command.split(/\s+/);
     if (/(^|[\\/])codex(\.exe)?$/.test(program)) {
-      return args.some((arg) => arg === "exec" || arg === "e" || arg === "review") ? null : pid;
+      return ["exec", "e"].includes(codexSubcommand(args) ?? "") ? null : pid;
     }
     pid = info.parentPid;
   }
