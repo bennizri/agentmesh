@@ -129,10 +129,8 @@ function renderNodeSwitches() {
   byId("masterSwitchKnob").className = "switch " + (online ? "on" : "off-red");
   byId("masterLabel").textContent = online ? "מחובר" : "מנותק";
 
-  const autopilot = byId("autopilotSwitch");
-  autopilot.setAttribute("aria-checked", String(state.autopilotEnabled));
-  byId("autopilotKnob").className = "switch " + (state.autopilotEnabled ? "on" : "");
-  byId("autopilotLabel").textContent = state.autopilotEnabled ? "AI עונה לבד" : "התראות בלבד";
+  byId("btnReplyAsk").setAttribute("aria-pressed", String(!state.autopilotEnabled));
+  byId("btnReplyAuto").setAttribute("aria-pressed", String(state.autopilotEnabled));
 }
 
 function renderTopbarBadges() {
@@ -157,12 +155,16 @@ window.addEventListener("popstate", () => {
   void refreshState();
 });
 
-byId("autopilotSwitch").addEventListener("click", () => run("autopilot", "המתג לא השתנה", async () => {
-  const next = !state.autopilotEnabled;
-  await api("/api/autopilot", { method: "POST", body: JSON.stringify({ enabled: next }) });
-  showToast(next ? "מעכשיו ה-AI שלך עונה לעמיתים לבד" : "ה-AI לא יענה לבד. תקבל התראות בלבד");
-  await refreshState();
-}));
+function setAutoReply(enabled) {
+  if (enabled === state.autopilotEnabled) return;
+  void run("autopilot", "הבחירה לא נשמרה", async () => {
+    await api("/api/autopilot", { method: "POST", body: JSON.stringify({ enabled }) });
+    showToast(enabled ? "מעכשיו ה-AI עונה לעמיתים בשמך" : "מעכשיו תשובה נשלחת רק אחרי אישור שלך");
+    await refreshState();
+  });
+}
+byId("btnReplyAsk").addEventListener("click", () => setAutoReply(false));
+byId("btnReplyAuto").addEventListener("click", () => setAutoReply(true));
 
 byId("masterSwitch").addEventListener("click", () => run("connection", "המתג לא השתנה", async () => {
   const next = !state.connectionEnabled;

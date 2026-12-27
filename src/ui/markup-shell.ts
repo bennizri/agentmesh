@@ -22,11 +22,14 @@ export function renderTopbarMarkup(): string {
     </nav>
 
     <div class="top-actions">
-      <button type="button" class="control-pill" id="autopilotSwitch" role="switch" aria-checked="false" aria-label="מענה אוטומטי של ה-AI" title="כבוי: מודיע לך בלבד. דלוק: ה-AI שלך עונה לעמיתים אוטומטית, בלי להריץ פקודות.">
-        <span class="switch" id="autopilotKnob"></span>
-        <span id="autopilotLabel" class="wide-only">התראות בלבד</span>
-        <span class="narrow-only">AI</span>
-      </button>
+      <div class="reply-mode" role="group" aria-label="מי שולח תשובות לעמיתים">
+        <button type="button" id="btnReplyAsk" aria-pressed="true" title="ה-AI מציע תשובה, בצ׳אט הפתוח שלך או כאן, ושולח אותה רק אחרי שתאשר">
+          <span class="wide-only">עונה אחרי אישור שלי</span><span class="narrow-only">באישור</span>
+        </button>
+        <button type="button" id="btnReplyAuto" aria-pressed="false" title="ה-AI עונה לעמיתים לבד, בלי לשאול אותך ובלי להריץ פקודות">
+          <span class="wide-only">עונה בשמי</span><span class="narrow-only">בשמי</span>
+        </button>
+      </div>
       <button type="button" class="master-switch online" id="masterSwitch" role="switch" aria-checked="true" aria-label="חיבור הצומת" title="הפעלה או ניתוק של כל החיבורים">
         <span class="switch on" id="masterSwitchKnob"></span>
         <span id="masterLabel">מחובר</span>

@@ -49,7 +49,7 @@ export function renderHealthDialogMarkup(): string {
       <div class="section-title">כשלי AI אחרונים</div>
       <div id="healthFailuresList" class="stack"></div>
     </div>
-    <div class="section-title">ספק AI לתשובות אוטומטיות</div>
+    <div class="section-title">ספק AI לתשובות ולהצעות</div>
     <div class="stack">${renderProviderFieldsMarkup()}
       <div class="contact-row">
         <span id="providerStatusHint" class="quarantine-note"></span>

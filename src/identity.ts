@@ -49,6 +49,8 @@ export interface SecurityConfig {
   connectionEnabled: boolean;
   /** Automatically invoke local Claude CLI (safe no-tools mode for COLLEAGUE) on incoming QUESTIONs (default: false). */
   autopilotEnabled: boolean;
+  /** Set once the user chose who answers. Before that, a running autopilot service means "for me". */
+  replyModeChosen?: boolean;
   /** Strict allowlist: drop messages from npubs not in contacts (default: false). */
   allowUnknownSenders: boolean;
   /** Scan outbound payloads for secrets/tokens before encrypting (default: true). */
@@ -266,6 +268,7 @@ export function loadConfig(homeDir: string = getNodeHome()): NodeConfig {
       typeof rawSecurity.autopilotEnabled === "boolean"
         ? rawSecurity.autopilotEnabled
         : DEFAULT_SECURITY_CONFIG.autopilotEnabled,
+    ...(rawSecurity.replyModeChosen === true ? { replyModeChosen: true } : {}),
     allowUnknownSenders:
       typeof rawSecurity.allowUnknownSenders === "boolean"
         ? rawSecurity.allowUnknownSenders
@@ -597,6 +600,7 @@ export function setAutopilotEnabled(
 ): NodeConfig {
   const config = loadConfig(homeDir);
   config.security.autopilotEnabled = enabled;
+  config.security.replyModeChosen = true;
   saveConfig(config, homeDir);
   return config;
 }

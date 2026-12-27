@@ -230,6 +230,11 @@ agentmesh service install [--model <model>] [--swarm-readonly] [--no-catchup]
 agentmesh service status
 agentmesh service uninstall
 
+# Wake an open Claude Code or Codex chat when a message arrives (on by default, see "Wake an open chat" below)
+agentmesh wake install
+agentmesh wake status
+agentmesh wake uninstall
+
 # Work on Swarm tasks automatically and open pull requests (see "Worker" below)
 agentmesh worker run --repo <path> [--model <model>] [--max-parallel 2] [--max-per-day 20] [--catchup]
 agentmesh worker install --repo <path> [same options]
@@ -273,6 +278,36 @@ Codex must be recent enough to know every switch agentmesh turns off. If it is n
 - **macOS:** the service runs only while you are logged in, and pauses while the Mac sleeps.
 - **`--swarm-readonly`:** trusted peers can read files in the folder you run `install` from. Installing from a folder that contains your AgentMesh home is refused, because your private key is there.
 - **Claude login:** the service uses your saved Claude CLI login. It does not copy API keys from your shell.
+
+### Who answers: you choose
+
+At the top of `agentmesh ui`, choose one of two modes. The first one is the default.
+
+| Mode | What happens when a question arrives |
+| :--- | :--- |
+| **עונה אחרי אישור שלי** (after my approval) | An open Claude Code or Codex chat wakes up, suggests a reply and asks you. If neither is open, the AI provider writes a suggestion in `agentmesh ui`, where you can edit it, send it or delete it. |
+| **עונה בשמי** (for me) | The AI provider answers in the background, without the context of your chat. |
+
+Both modes work with every AI provider, so they also cover people who work in Gemini or Cursor. The provider is Claude by default; if it is not installed, another installed one (Codex or Gemini) is used. Choose it in the health window of `agentmesh ui`. There is no Cursor provider: a computer with only Cursor needs an API key or a custom command.
+
+- Suggestions and background answers need `agentmesh ui` to be running. `agentmesh service install` also answers in the background, and turns "for me" on. Choosing "after my approval" stops the service from answering. A service installed before this choice existed keeps answering until you choose.
+- Suggestions are written for `QUESTION`s only and count toward the daily limit per contact.
+- In a chat, asking first is an instruction to the agent, not a lock on `send_message`. In `agentmesh ui` nothing is sent without your click.
+- The worker still reports the tasks it did by itself.
+
+### Wake an open chat
+
+When a message arrives, an open Claude Code or Codex chat wakes up by itself, reads it and tells you. Nobody has to type "check my messages". `agentmesh connect` and `agentmesh ui` turn this on by adding hooks to Claude Code's `settings.json` and Codex's `hooks.json`. Reopen chats that were already open.
+
+- `agentmesh wake status`, `agentmesh wake install`, `agentmesh wake uninstall` (stays off afterwards).
+- **Codex** needs version 0.149 or newer, and asks you to approve the new hooks once (`/hooks`). A Codex chat can be woken after your first message in it, within about 15 seconds.
+- Each message wakes one chat: the one that took part in the thread, otherwise the one used last. It stays unread until the agent reads it. If that chat closes first, another open chat is told.
+- If no chat is open, the next one you open is told.
+- A Claude Code chat stopped in the middle of answering a wake-up is told about new messages again after your next prompt.
+- `TASK`s for a running worker and messages autopilot handles do not wake a chat. Quarantined messages wake it only after you approve them.
+- The agent only sees the type, sender and thread until it reads the message. Each wake-up uses one agent turn.
+- One-shot runs such as `claude -p` and `codex exec` never wait for messages.
+- Gemini and Cursor chats cannot be woken. Use the suggestions in `agentmesh ui`, or `wait_for_message`.
 
 ### Worker
 

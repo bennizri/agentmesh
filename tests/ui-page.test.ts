@@ -54,6 +54,11 @@ function task(overrides: Record<string, unknown>): string {
 }
 
 describe("Web UI page", () => {
+  it("offers two reply modes, one of them active", () => {
+    assert.match(markup, /id="btnReplyAsk" aria-pressed="true"/);
+    assert.match(markup, /id="btnReplyAuto" aria-pressed="false"/);
+  });
+
   it("has an inline script the browser can parse", () => {
     assert.doesNotThrow(() => new vm.Script(script));
     assert.match(script, /const API_TOKEN = "test-token";/);

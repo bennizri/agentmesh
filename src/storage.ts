@@ -1175,6 +1175,16 @@ export class MessageStore {
     return tx();
   }
 
+  /** Gives up jobs that nothing is working on, so that the user or a chat can answer instead. */
+  failExpiredAutopilotJobs(reason: string, now: number = Date.now()): void {
+    this.db
+      .prepare(
+        `UPDATE autopilot_jobs SET state = 'failed', last_error = COALESCE(last_error, ?), updated_at = ?
+         WHERE state IN ('claimed', 'answered') AND lease_until <= ?`
+      )
+      .run(reason, now, now);
+  }
+
   getAutopilotJob(messageId: string): AutopilotJob | null {
     const row = this.db
       .prepare("SELECT * FROM autopilot_jobs WHERE message_id = ?")
