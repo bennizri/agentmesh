@@ -4,6 +4,8 @@ function contactBadgeHtml(contact) {
   if (contact.quarantinedCount > 0) {
     return '<span class="pill pill-quarantine">' + contact.quarantinedCount + ' לאישור</span>';
   }
+  const drafts = state.readyDrafts?.[contact.npub] || 0;
+  if (drafts > 0) return '<span class="pill pill-quarantine">' + drafts + ' לשליחה</span>';
   return contact.unreadCount > 0 ? '<span class="pill pill-unread">' + contact.unreadCount + '</span>' : "";
 }
 

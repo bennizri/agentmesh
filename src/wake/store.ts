@@ -1,0 +1,140 @@
+import Database from "better-sqlite3";
+import type { MessageType } from "../protocol.js";
+
+/** An open Claude Code or Codex chat. `watcherPid` is the process that waits for messages on its behalf. */
+export interface WakeChat {
+  chatId: string;
+  /** The program that runs the chat, or 0 when it is not known. */
+  hostPid: number;
+  watcherPid: number;
+  token: string;
+  transcriptPath: string;
+  lastActive: number;
+}
+
+export interface PendingMessage {
+  id: string;
+  threadId: string;
+  type: MessageType;
+  fromNpub: string;
+  createdAt: number;
+  notifiedChat: string | null;
+}
+
+/** Marks messages that were already unread when wake-ups were first used. */
+const BEFORE_FIRST_USE = "";
+
+/** Without a known program, a chat that was not used for this long counts as closed. */
+const UNKNOWN_HOST_MS = 12 * 60 * 60_000;
+
+const PENDING_SQL = `
+  SELECT m.id, m.thread_id AS threadId, m.type, m.from_npub AS fromNpub,
+         m.created_at AS createdAt, n.chat_id AS notifiedChat
+  FROM messages m
+  LEFT JOIN wake_notices n ON n.message_id = m.id
+  WHERE m.direction = 'inbound' AND m.status = 'accepted' AND m.read = 0
+    AND m.type != 'CLAIMED' AND m.created_at <= ?
+    AND (n.chat_id IS NULL OR n.chat_id != '${BEFORE_FIRST_USE}')
+    AND NOT EXISTS (SELECT 1 FROM autopilot_jobs j WHERE j.message_id = m.id AND j.state != 'failed')
+    AND NOT (m.type = 'TASK' AND EXISTS (
+      SELECT 1 FROM tasks t WHERE t.thread_id = m.thread_id AND t.status != 'OPEN'))
+  ORDER BY m.created_at ASC`;
+
+/** Which chats are open and which messages each was told about. Shares messages.db with MessageStore. */
+export class WakeStore {
+  private readonly db: Database.Database;
+
+  /** The MessageStore must have created the database before. */
+  constructor(dbPath: string) {
+    this.db = new Database(dbPath);
+    this.db.pragma("busy_timeout = 5000");
+    this.migrate();
+  }
+
+  private migrate(): void {
+    const exists = this.db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'wake_notices'");
+    if (exists.get()) return;
+    this.db
+      .transaction(() => {
+        if (exists.get()) return;
+        this.db.exec(`
+          CREATE TABLE wake_chats (
+            chat_id TEXT PRIMARY KEY,
+            host_pid INTEGER NOT NULL,
+            watcher_pid INTEGER NOT NULL,
+            token TEXT NOT NULL,
+            transcript_path TEXT NOT NULL,
+            last_active INTEGER NOT NULL
+          );
+          CREATE TABLE wake_notices (
+            message_id TEXT PRIMARY KEY,
+            chat_id TEXT NOT NULL
+          );
+          INSERT INTO wake_notices (message_id, chat_id)
+            SELECT id, '${BEFORE_FIRST_USE}' FROM messages WHERE direction = 'inbound' AND read = 0;
+        `);
+      })
+      .immediate();
+  }
+
+  /** Replaces the chat's previous watcher, which stops when it sees the new token. */
+  register(chat: WakeChat): void {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO wake_chats (chat_id, host_pid, watcher_pid, token, transcript_path, last_active)
+         VALUES (@chatId, @hostPid, @watcherPid, @token, @transcriptPath, @lastActive)`
+      )
+      .run(chat);
+  }
+
+  touch(chatId: string): void {
+    this.db.prepare("UPDATE wake_chats SET last_active = ? WHERE chat_id = ?").run(Date.now(), chatId);
+  }
+
+  remove(chatId: string): void {
+    this.db.prepare("DELETE FROM wake_chats WHERE chat_id = ?").run(chatId);
+  }
+
+  openChats(alive: (pid: number) => boolean): WakeChat[] {
+    return this.chats().filter((chat) =>
+      chat.hostPid ? alive(chat.hostPid) : Date.now() - chat.lastActive < UNKNOWN_HOST_MS
+    );
+  }
+
+  /** Most recently used first. */
+  chats(): WakeChat[] {
+    return this.db
+      .prepare(
+        `SELECT chat_id AS chatId, host_pid AS hostPid, watcher_pid AS watcherPid, token,
+                transcript_path AS transcriptPath, last_active AS lastActive
+         FROM wake_chats ORDER BY last_active DESC, rowid DESC`
+      )
+      .all() as WakeChat[];
+  }
+
+  pending(arrivedBefore: number): PendingMessage[] {
+    return this.db.prepare(PENDING_SQL).all(arrivedBefore) as PendingMessage[];
+  }
+
+  /** False when another chat was told about the message in the meantime. */
+  claim(message: PendingMessage, chatId: string): boolean {
+    const result = this.db
+      .prepare(
+        `INSERT INTO wake_notices (message_id, chat_id) VALUES (?, ?)
+         ON CONFLICT (message_id) DO UPDATE SET chat_id = excluded.chat_id
+         WHERE chat_id = ?`
+      )
+      .run(message.id, chatId, message.notifiedChat ?? "none");
+    return result.changes === 1;
+  }
+
+  /** The chat could not be told after all. */
+  release(messageIds: string[]): void {
+    const statement = this.db.prepare("DELETE FROM wake_notices WHERE message_id = ?");
+    for (const id of messageIds) statement.run(id);
+  }
+
+  close(): void {
+    this.db.close();
+  }
+}

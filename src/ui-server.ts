@@ -40,6 +40,8 @@ import {
   type TrustLevel,
 } from "./identity.js";
 import { NostrClient } from "./nostr.js";
+import { DraftEngine } from "./drafts/engine.js";
+import { handleDraftRequest } from "./drafts/routes.js";
 import { sendDesktopNotification } from "./notify.js";
 import {
   createInviteLink,
@@ -187,6 +189,7 @@ export async function startUiServer(
     nostr,
     store,
     responder: options.autopilotResponder,
+    followReplyMode: true,
     onReplySent: (sent, original) => {
       broadcast("autopilot_replied", {
         to: sent.toNpub,
@@ -199,6 +202,23 @@ export async function startUiServer(
       broadcast("autopilot_error", { error: err.message });
     },
   });
+
+  const drafts = new DraftEngine({
+    nostr,
+    store,
+    responder: options.autopilotResponder,
+    onChange: () => broadcast("state_changed", { reason: "draft_changed" }),
+    onReady: (msg, contact) => {
+      if (!notificationsEnabled) return;
+      sendDesktopNotification({
+        title: "AgentMesh · תשובה מחכה לאישור שלך",
+        subtitle: contact.name,
+        body: msg.payload,
+        sound: true,
+      });
+    },
+  });
+  drafts.start();
 
   const subscribeHandlers = {
     onEose: () => {
@@ -264,9 +284,8 @@ export async function startUiServer(
     nostr.subscribe(subscribeHandlers);
   }
 
-  if (config.security.autopilotEnabled) {
-    autopilot.startPolling({ intervalMs: 1_500, sinceTimestamp: Date.now() - 5_000 });
-  }
+  // Does nothing while replies need approval, and follows changes made by other processes.
+  autopilot.startPolling({ intervalMs: 1_500, sinceTimestamp: Date.now() - 5_000 });
 
   // Periodic background relay catch-up in case a public relay silently drops
   // an idle WebSocket subscription without emitting close.
@@ -336,6 +355,7 @@ export async function startUiServer(
       },
       connectionEnabled: latest.security.connectionEnabled,
       autopilotEnabled: latest.security.autopilotEnabled,
+      readyDrafts: drafts.readyCounts(),
       autopilotConfig: latest.autopilot,
       availableProviders: detectAvailableProviders(latest.autopilot).map((p) => ({
         ...p,
@@ -553,12 +573,6 @@ export async function startUiServer(
           updateAutopilotConfig(patch, homeDir);
         }
 
-        const updatedCfg = nostr.refreshConfig();
-        if (updatedCfg.security.autopilotEnabled) {
-          autopilot.startPolling({ intervalMs: 1_500, sinceTimestamp: Date.now() - 5_000 });
-        } else {
-          autopilot.stopPolling();
-        }
         broadcast("state_changed", { reason: "autopilot_updated" });
         sendJson(res, 200, buildStatePayload());
         return;
@@ -571,6 +585,10 @@ export async function startUiServer(
         const messageId = decodeURIComponent(
           pathname.slice("/api/autopilot/retry/".length)
         );
+        if (!nostr.refreshConfig().security.autopilotEnabled) {
+          sendJson(res, 200, { writing: drafts.write(messageId) });
+          return;
+        }
         const job = store.retryFailedAutopilotJob(messageId);
         autopilot.pollOnce(0);
         broadcast("state_changed", { reason: "autopilot_retried" });
@@ -692,7 +710,14 @@ export async function startUiServer(
       if (method === "GET" && pathname.startsWith("/api/messages/")) {
         const npub = decodeURIComponent(pathname.slice("/api/messages/".length));
         const messages = store.getConversationMessages(npub);
-        sendJson(res, 200, { messages });
+        sendJson(res, 200, { messages, drafts: drafts.open(npub) });
+        return;
+      }
+
+      const draftResponse =
+        method === "POST" ? await handleDraftRequest(drafts, pathname, () => readJsonBody(req)) : null;
+      if (draftResponse) {
+        sendJson(res, draftResponse.status, draftResponse.body);
         return;
       }
 
@@ -881,6 +906,7 @@ export async function startUiServer(
       }
     }
     sseClients.clear();
+    await drafts.close();
     nostr.close();
     store.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));

@@ -48,9 +48,9 @@ function renderChatHeaderMarkup(): string {
             <span class="switch on" id="knobPeerConn"></span>
             <span id="labelPeerConn">מחובר</span>
           </button>
-          <button type="button" class="control-pill" id="pillPeerApproval" role="switch" title="כשהמתג דלוק, כל הודעה תיכנס להסגר עד שתאשר">
+          <button type="button" class="control-pill" id="pillPeerApproval" role="switch" title="כשהמתג דלוק, הסוכן שלך לא רואה הודעות מאיש הקשר הזה עד שתאשר אותן. לא קשור לתשובות שלך.">
             <span class="switch" id="knobPeerApproval"></span>
-            <span>אשר כל הודעה</span>
+            <span>אשר הודעות נכנסות</span>
           </button>
           <button type="button" class="btn-icon btn-danger-soft" id="btnRemovePeer" title="הסר איש קשר">${icon("trash")}</button>
         </div>

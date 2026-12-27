@@ -33,14 +33,14 @@ export const SHELL_STYLES = `
   .node-npub-btn { max-width: 100%; }
   .node-npub-btn:hover:not(:disabled) { background: transparent; color: var(--accent); }
 
-  .view-switch {
+  .view-switch, .reply-mode {
     display: flex;
     gap: 4px;
     padding: 4px;
     border-radius: 10px;
     background: var(--bg);
   }
-  .view-switch button {
+  .view-switch button, .reply-mode button {
     min-height: 32px;
     padding: 0 16px;
     border: 1px solid transparent;
@@ -49,7 +49,8 @@ export const SHELL_STYLES = `
     font-size: 14px;
     color: var(--text-secondary);
   }
-  .view-switch button[aria-current="page"] {
+  .reply-mode button { padding: 0 10px; font-size: 13px; white-space: nowrap; }
+  .view-switch button[aria-current="page"], .reply-mode button[aria-pressed="true"] {
     background: var(--surface);
     border-color: var(--border);
     color: var(--text);

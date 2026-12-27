@@ -147,6 +147,20 @@ export function detectAvailableProviders(
   ];
 }
 
+const CLI_PROVIDERS: ReadonlySet<AutopilotProviderKind> = new Set(["claude", "codex", "gemini"]);
+
+/** Uses another installed AI program when the chosen one is not on this computer. */
+export function withInstalledProvider(
+  config: AutopilotConfig,
+  detected: ProviderDetection[] = detectAvailableProviders(config)
+): AutopilotConfig {
+  const programs = detected.filter((p) => CLI_PROVIDERS.has(p.kind));
+  if (!CLI_PROVIDERS.has(config.provider) || programs.find((p) => p.kind === config.provider)?.available) return config;
+  const other = programs.find((p) => p.available);
+  // A model name belongs to one provider.
+  return other ? { ...config, provider: other.kind, model: undefined } : config;
+}
+
 export function createOpenAiCompatibleResponder(options?: {
   baseUrl?: string;
   model?: string;

@@ -1,7 +1,7 @@
 import os from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Command } from "commander";
-import { getNodeHome, loadConfig } from "../identity.js";
+import { getNodeHome, loadConfig, setAutopilotEnabled } from "../identity.js";
 import { LaunchdManager } from "./launchd.js";
 import { runCommand } from "./runtime.js";
 import { buildServiceSpec, serviceLogPath, serviceName, type ServiceOptions } from "./spec.js";
@@ -35,7 +35,10 @@ export function describeState(state: ServiceState): string {
 async function installService(options: ServiceOptions): Promise<void> {
   const homeDir = getNodeHome();
   loadConfig(homeDir); // Fail now, not in a restart loop, when the node is not initialized.
-  await installAndReport(createServiceManager(homeDir), buildServiceSpec(homeDir, options));
+  const spec = buildServiceSpec(homeDir, options);
+  setAutopilotEnabled(true, homeDir);
+  await installAndReport(createServiceManager(homeDir), spec);
+  console.log('Replies:    sent automatically. To approve them first, choose it at the top of "agentmesh ui".');
 }
 
 export async function installAndReport(manager: ServiceManager, spec: ServiceSpec): Promise<void> {

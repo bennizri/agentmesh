@@ -24,9 +24,10 @@ function bubbleHtml(m) {
     '<div class="bubble-header"><bdi>' + escapeHtml(m.type) + '</bdi>' +
       '<span title="מספר הקפיצות בשרשור"><bdi dir="ltr">' + m.hops + '/' + m.maxHops + '</bdi> · ' + fmtTime(m.timestamp) + '</span></div>' +
     '<div class="bubble-body user-text" dir="auto">' + escapeHtml(m.payload) + '</div>' +
-    (canAiReply
-      ? '<div class="bubble-actions"><button type="button" class="btn-ghost btn-small" data-ai-reply="' + escapeHtml(m.id) + '" data-focus="ai-' + escapeHtml(m.id) + '">${icon("reply", 14)}תן ל-AI לענות</button></div>'
+    (canAiReply && !openDrafts[m.id]
+      ? '<div class="bubble-actions"><button type="button" class="btn-ghost btn-small" data-ai-reply="' + escapeHtml(m.id) + '" data-focus="ai-' + escapeHtml(m.id) + '">${icon("reply", 14)}' + (state.autopilotEnabled ? "תן ל-AI לענות" : "הכן הצעה לתשובה") + '</button></div>'
       : "") +
+    draftHtml(m) +
   '</div></div>';
 }
 
@@ -67,6 +68,7 @@ async function loadMessages(npub) {
     return;
   }
   messagesShownFor = npub;
+  setOpenDrafts(data.drafts);
   patchHtml(pane, data.messages.length
     ? data.messages.map((m) => (m.status === "quarantined" ? quarantineCardHtml(m) : bubbleHtml(m))).join("")
     : emptyConversationHtml(contact));
@@ -75,7 +77,12 @@ async function loadMessages(npub) {
 
 function requestAiReply(btn) {
   return run("ai:" + btn.getAttribute("data-ai-reply"), "ה-AI לא התחיל לענות", async () => {
-    await api("/api/messages/" + encodeURIComponent(btn.getAttribute("data-ai-reply")) + "/ai-reply", { method: "POST" });
+    const id = btn.getAttribute("data-ai-reply");
+    if (!state.autopilotEnabled) {
+      await draftAction(id, "write");
+      return refreshState();
+    }
+    await api("/api/messages/" + encodeURIComponent(id) + "/ai-reply", { method: "POST" });
     showToast("ה-AI מכין תשובה וישלח אותה");
   });
 }
@@ -96,6 +103,7 @@ byId("chatMessages").addEventListener("scroll", (e) => {
 byId("chatMessages").addEventListener("click", (e) => {
   const btn = e.target.closest("button");
   if (!btn) return;
+  handleDraftClick(btn);
   if (btn.hasAttribute("data-ai-reply")) void requestAiReply(btn);
   if (btn.hasAttribute("data-approve")) void decideQuarantine(btn.getAttribute("data-approve"), "approve");
   if (btn.hasAttribute("data-reject")) void decideQuarantine(btn.getAttribute("data-reject"), "reject");

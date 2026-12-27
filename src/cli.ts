@@ -21,6 +21,7 @@ import {
   loadConfig,
   parseCommaSeparated,
   saveConfig,
+  setAutopilotEnabled,
   setContactBlocked,
   TRUST_LEVELS,
   type AutopilotConfig,
@@ -34,8 +35,9 @@ import {
   MESSAGE_TYPES,
 } from "./protocol.js";
 import { registerServiceCommands } from "./service/commands.js";
+import { ensureWakeInstalled, registerWakeCommands } from "./wake/commands.js";
 import { registerWorkerCommands } from "./worker/commands.js";
-import { describeProviderAccess, supportsReadOnlyTools } from "./providers.js";
+import { describeProviderAccess, supportsReadOnlyTools, withInstalledProvider } from "./providers.js";
 import { startPrivateRelay } from "./relay.js";
 import { maskRelayUrl } from "./relay-validate.js";
 import { MessageStore } from "./storage.js";
@@ -510,7 +512,10 @@ program
       if (opts.apiKeyEnv) providerConfig.apiKeyEnv = opts.apiKeyEnv;
       if (opts.customCmd) providerConfig.customCommand = opts.customCmd;
 
-      const activeProvider = providerConfig.provider ?? config.autopilot.provider;
+      // Started by hand, this command means "answer for me". A service keeps the user's last choice.
+      if (process.stdin.isTTY) setAutopilotEnabled(true, homeDir);
+
+      const activeProvider = providerConfig.provider ?? withInstalledProvider(config.autopilot).provider;
       const activeModel = providerConfig.model ?? config.autopilot.model;
 
       const autopilot = new AutopilotEngine({
@@ -519,6 +524,7 @@ program
         providerConfig:
           Object.keys(providerConfig).length > 0 ? providerConfig : undefined,
         allowSwarmReadOnly: opts.swarmReadonly === true,
+        followReplyMode: true,
         onLog: (line) => console.log(line),
       });
 
@@ -538,7 +544,9 @@ program
         onMessage: (msg: import("./storage.js").StoredMessage, contact?: import("./identity.js").Contact) => {
           const sender = contact ? `${contact.name} [${contact.trust}]` : msg.fromNpub;
           console.log(`[IN] ${msg.type} from ${sender} (thread=${msg.threadId}, hops=${msg.hops}/${msg.maxHops}): ${msg.payload}`);
-          if (isRecentEnoughToAnswer(msg)) {
+          if (!nostr.refreshConfig().security.autopilotEnabled) {
+            console.log("[autopilot] Not answering: replies wait for your approval (see agentmesh ui).");
+          } else if (isRecentEnoughToAnswer(msg)) {
             autopilot.enqueue(msg, contact);
           } else {
             console.log("[autopilot] Not answering: the message is older than 24 hours. It stays in your inbox.");
@@ -782,6 +790,7 @@ program
     }
 
     const homeDir = getNodeHome();
+    ensureWakeInstalled(homeDir);
     const ui = await startUiServer({
       homeDir,
       port,
@@ -899,6 +908,8 @@ program
         nostr.close();
         store.close();
       }
+
+      ensureWakeInstalled(homeDir);
 
       let ui;
       try {
@@ -1073,6 +1084,7 @@ relaysCmd
 
 registerServiceCommands(program);
 registerWorkerCommands(program);
+registerWakeCommands(program);
 
 program.parseAsync(process.argv).catch((err: unknown) => {
   const message = err instanceof Error ? err.message : String(err);

@@ -49,7 +49,7 @@ byId("healthFailuresList").addEventListener("click", async (e) => {
   if (!btn) return;
   try {
     await api("/api/autopilot/retry/" + encodeURIComponent(btn.getAttribute("data-retry-job")), { method: "POST" });
-    showToast("המשימה חזרה לתור ה-AI");
+    showToast(state.autopilotEnabled ? "המשימה חזרה לתור ה-AI" : "ה-AI מכין הצעה. היא תופיע בשיחה");
     await refreshState();
   } catch (err) {
     showToast("שגיאה: " + err.message);

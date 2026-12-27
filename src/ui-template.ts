@@ -13,6 +13,7 @@ import { coreScript } from "./ui/script-core.js";
 import { SHELL_SCRIPT } from "./ui/script-shell.js";
 import { SIDEBAR_SCRIPT } from "./ui/script-sidebar.js";
 import { CHAT_SCRIPT } from "./ui/script-chat.js";
+import { DRAFTS_SCRIPT } from "./ui/script-drafts.js";
 import { MESSAGES_SCRIPT } from "./ui/script-messages.js";
 import { MACHINES_SCRIPT } from "./ui/script-machines.js";
 import { BOARD_SCRIPT } from "./ui/script-board.js";
@@ -31,6 +32,7 @@ function renderScript(apiToken: string): string {
     SHELL_SCRIPT,
     SIDEBAR_SCRIPT,
     CHAT_SCRIPT,
+    DRAFTS_SCRIPT,
     MESSAGES_SCRIPT,
     MACHINES_SCRIPT,
     BOARD_SCRIPT,

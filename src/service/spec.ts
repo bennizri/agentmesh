@@ -93,7 +93,7 @@ function resolveWorkingDirectory(homeDir: string, swarmReadonly: boolean): strin
   return cwd;
 }
 
-function resolveCliPath(): string {
+export function resolveCliPath(): string {
   const cliPath = fileURLToPath(new URL("../cli.js", import.meta.url));
   if (!fs.existsSync(cliPath)) {
     throw new Error(`${cliPath} not found. Run "npm run build" and use the built CLI.`);

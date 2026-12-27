@@ -59,6 +59,21 @@ export const CHAT_STYLES = `
   /* Reply and send point in the reading direction. */
   .bubble-actions .icon, #btnSend .icon { transform: scaleX(-1); }
 
+  .draft-card { display: flex; flex-direction: column; gap: 8px; margin-block-start: 12px; padding-block-start: 12px; border-block-start: 1px solid var(--border); }
+  .draft-title { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 500; color: var(--text-secondary); }
+  .draft-card textarea {
+    width: 100%;
+    min-width: min(420px, 60vw);
+    padding: 8px 12px;
+    border: 1px solid var(--field-border);
+    border-radius: 8px;
+    background: var(--surface-2);
+    color: var(--text);
+    font: inherit;
+    resize: vertical;
+  }
+  .draft-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
   .quarantine-card {
     background: var(--surface);
     border: 1px solid var(--amber-border);
