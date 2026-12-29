@@ -1,3 +1,4 @@
+import { icon } from "./icons.js";
 import { MANAGER_PLAYBOOK } from "./manager-playbook.js";
 
 /** Browser script, part 7: the three Swarm columns, task cards and their actions. */
@@ -52,17 +53,24 @@ function doneFormHtml(task) {
     '<button type="button" class="btn-small" data-done-cancel="' + id + '" data-focus="cancel-' + id + '">ביטול</button></div></form>';
 }
 
+// The worker reports a failure as DONE with a result that starts with "FAILED:".
+function isFailedTask(task) {
+  return task.status === "DONE" && (task.result || "").startsWith("FAILED:");
+}
+
 function taskCardHtml(task) {
-  const verb = task.status === "DONE" ? "הושלמה" : "נלקחה";
+  const failed = isFailedTask(task);
+  const verb = failed ? "הסתיימה" : task.status === "DONE" ? "הושלמה" : "נלקחה";
+  const failedPill = failed ? '<span class="pill pill-blocked">${icon("alert", 12)}נכשל</span>' : "";
   const result = task.result
     ? '<div class="task-text task-result">' + foldedTextHtml(task.result, "", task.threadId + ":result") + '</div>'
     : "";
   // Who holds the task is the first question in every column but OPEN, so it leads the card.
   const holder = task.claimedByNpub
-    ? '<div class="task-meta">' + taskOwnerHtml(task) + '<span class="task-time">' + verb + " " + fmtTime(task.updatedAt) + '</span></div>'
-    : "";
+    ? '<div class="task-meta">' + taskOwnerHtml(task) + failedPill + '<span class="task-time">' + verb + " " + fmtTime(task.updatedAt) + '</span></div>'
+    : failedPill && '<div class="task-meta">' + failedPill + '</div>';
   const tag = task.targetTag ? tagPillsHtml([task.targetTag]) : "";
-  return '<article class="task-card' + (task.status === "DONE" ? " is-done" : "") + '">' + holder +
+  return '<article class="task-card' + (task.status === "DONE" ? " is-done" : "") + (failed ? " is-failed" : "") + '">' + holder +
     '<div class="task-text">' + foldedTextHtml(task.title, "task-title", task.threadId + ":title") + '</div>' +
     result +
     doneFormHtml(task) +
