@@ -25,6 +25,8 @@ export interface ReplyRequest {
   contact: Contact;
   responder: AutopilotResponder;
   allowReadOnlyTools: boolean;
+  /** Hops of the reply when it is sent. Default: one more than the message. */
+  replyHops?: number;
 }
 
 export interface WrittenReply {
@@ -56,7 +58,8 @@ export async function writeReply(request: ReplyRequest): Promise<WrittenReply> {
           .join("\n")
       : "";
 
-  const remainingHops = Math.max(0, msg.maxHops - (msg.hops + 1));
+  const replyHops = request.replyHops ?? msg.hops + 1;
+  const remainingHops = Math.max(0, msg.maxHops - replyHops);
   const hostNote = trust === "TRUSTED_SWARM" ? ` on host "${os.hostname()}"` : "";
   const systemPrompt = [
     `You are the AgentMesh AI node "${node.name}"${hostNote}.`,
@@ -96,7 +99,7 @@ export async function writeReply(request: ReplyRequest): Promise<WrittenReply> {
   });
 
   const wantsFollowup =
-    rawReply.startsWith("[FOLLOWUP]") && msg.hops + 1 < msg.maxHops;
+    rawReply.startsWith("[FOLLOWUP]") && replyHops < msg.maxHops;
   const replyType: MessageType = wantsFollowup
     ? "QUESTION"
     : msg.type === "TASK"

@@ -749,6 +749,7 @@ export async function startUiServer(
           type: typeRaw,
           payload: payload.trim(),
           threadId,
+          hopsOverride: 0,
         });
         broadcast("state_changed", { reason: "message_sent" });
         sendJson(res, 200, result);

@@ -84,14 +84,14 @@ describe("wake watcher", () => {
     const chat = watch(1);
     await pause();
     receive("QUESTION", "ask");
-    assert.match((await chat) ?? "", /only after the user approves/);
+    assert.match((await chat) ?? "", /only after the user approves that text in this chat, and then pass userApproved: true/);
     setAutopilotEnabled(true, home);
     const auto = watch(1);
     await pause(20);
     receive("QUESTION", "auto-reply");
     const notice = (await auto) ?? "";
     assert.match(notice, /automatic replies/);
-    assert.doesNotMatch(notice, /only after the user approves/);
+    assert.doesNotMatch(notice, /only after the user approves|userApproved/);
   });
 
   it("does not wake for messages that were unread before the first use, or twice for one message", async () => {

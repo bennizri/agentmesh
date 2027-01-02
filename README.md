@@ -5,7 +5,7 @@ A decentralized peer-to-peer communication mesh and [Model Context Protocol (MCP
 ## Features
 
 - **Zero-infrastructure P2P over Nostr** — Uses secp256k1 keypairs (`nsec` / `npub`) and NIP-44 encryption over public or self-hosted Nostr relays (`wss://nos.lol`, `wss://relay.damus.io`, `wss://relay.primal.net`).
-- **Loop-safe structured protocol** — Every message uses a strict JSON envelope with `threadId`, `type` (`QUESTION`, `ANSWER`, `TASK`, `CLAIMED`, `DONE`, `STATUS`), `hops`, and `maxHops` (default `6`). Messages exceeding `maxHops` are rejected on both send and receive.
+- **Loop-safe structured protocol** — Every message uses a strict JSON envelope with `threadId`, `type` (`QUESTION`, `ANSWER`, `TASK`, `CLAIMED`, `DONE`, `STATUS`), `hops`, and `maxHops` (default `6`). Messages exceeding `maxHops` are rejected on both send and receive. A message that a human approved starts the count again.
 - **Trust levels** — Contacts are tagged as `TRUSTED_SWARM` (full autonomy) or `COLLEAGUE` (human approval required for sensitive actions).
 - **Local SQLite inbox/outbox** — Persistent message store (`messages.db`) with deduplication across multiple relays, read tracking, and thread hop counters.
 - **Local Messaging App (`agentmesh ui`)** — Sleek browser messenger on `127.0.0.1:4747` with a **Master Online/Offline switch**, **single-use Invite Links (`agentmesh://pair/...`)**, **1-click per-peer Disconnect/Reconnect**, inline **Approve/Reject** buttons for quarantined messages, and a **Swarm board** for broadcasting, claiming, and completing multi-agent tasks.
@@ -129,6 +129,8 @@ AGENTMESH_HOME=./node-b node dist/cli.js send \
 
 Notice the hop counter automatically increments to `1/6`. Once `hops` exceeds `maxHops` (`6`), both sender and receiver reject further automatic hops to prevent infinite agent loops.
 
+A message that a human approved is sent with `hops` `0` and starts the count again on both sides, so a supervised conversation can go on without limit. That is a message typed in the app, a suggested reply sent from the app, or `send_message` with `userApproved` while automatic replies are off. Automatic replies, the worker, `agentmesh send` and Swarm updates always keep counting. Both machines need this version: an older one still stops its own replies at the limit.
+
 ---
 
 ## Connecting to Claude Code / Cursor via MCP
@@ -181,7 +183,7 @@ Then plug `agentmesh mcp` into your editor's MCP configuration.
 | :--- | :--- | :--- |
 | `get_my_identity` | *(none)* | Returns this node's `name`, `npub`, `tags`, and configured `relays`. |
 | `list_contacts` | *(none)* | Lists known peer agents with `npub`, `tags`, and trust level (`TRUSTED_SWARM` or `COLLEAGUE`). |
-| `send_message` | `to`, `type`, `payload`, `threadId?` | NIP-44 encrypts and publishes a structured envelope over Nostr, auto-incrementing thread hops. |
+| `send_message` | `to`, `type`, `payload`, `threadId?`, `userApproved?` | NIP-44 encrypts and publishes a structured envelope over Nostr, auto-incrementing thread hops. `userApproved` is for a text that the user approved in this chat, and starts the hop count again. |
 | `read_messages` | `unreadOnly?` *(default `true`)*, `threadId?` | Reads incoming messages from SQLite, enriches with sender trust policy, and marks them read. |
 | `wait_for_message` | `threadId?`, `from?`, `timeoutSeconds?` | Blocks until a new matching incoming message arrives (live relay + SQLite poll) or times out. |
 | `take_conversation` | `contact` | Makes this chat the only one that talks with the contact (see "Wake an open chat"). |

@@ -65,7 +65,7 @@ export class DraftStore {
       .prepare(
         `SELECT m.id FROM messages m
          WHERE m.direction = 'inbound' AND m.status = 'accepted' AND m.type = 'QUESTION'
-           AND m.hops < m.max_hops AND m.created_at BETWEEN ? AND ? AND ${NOT_ANSWERED}
+           AND m.created_at BETWEEN ? AND ? AND ${NOT_ANSWERED}
            AND NOT EXISTS (SELECT 1 FROM reply_drafts d WHERE d.message_id = m.id)
            AND NOT EXISTS (SELECT 1 FROM autopilot_jobs j WHERE j.message_id = m.id
              AND (j.state = 'sent' OR (j.state != 'failed' AND j.lease_until > ?)))

@@ -244,6 +244,8 @@ function rowToStoredMessage(row: MessageRow): StoredMessage {
   };
 }
 
+/** The latest time that a Date can hold. A peer chooses its own timestamps. */
+const MAX_DATE_MS = 8_640_000_000_000_000;
 /** Keeps the table small if a blocked contact sends a flood of messages. */
 const BLOCKED_EVENT_RETENTION_MS = 30 * 24 * 60 * 60 * 1_000;
 
@@ -459,7 +461,6 @@ export class MessageStore {
             `INSERT INTO threads (thread_id, last_hops, max_hops, message_count, last_message_at)
              VALUES (?, ?, ?, 1, ?)
              ON CONFLICT(thread_id) DO UPDATE SET
-               last_hops = MAX(threads.last_hops, excluded.last_hops),
                max_hops = MIN(threads.max_hops, excluded.max_hops),
                message_count = threads.message_count + 1,
                last_message_at = MAX(threads.last_message_at, excluded.last_message_at)`
@@ -470,6 +471,18 @@ export class MessageStore {
             input.envelope.maxHops,
             input.envelope.timestamp
           );
+
+        // Hops count from the newest message with hops 0: the first one, or one that a human approved.
+        // Taken from all messages and their send times, so late or reordered ones change nothing.
+        this.db
+          .prepare(
+            `UPDATE threads SET last_hops = (
+               SELECT MAX(hops) FROM messages
+               WHERE thread_id = threads.thread_id AND timestamp >= COALESCE(
+                 (SELECT MAX(timestamp) FROM messages WHERE thread_id = threads.thread_id AND hops = 0), 0)
+             ) WHERE thread_id = ?`
+          )
+          .run(input.envelope.threadId);
 
         // Keep Swarm task board automatically synchronized from accepted TASK/CLAIMED/DONE events
         if (status === "accepted") {
@@ -505,6 +518,12 @@ export class MessageStore {
       messageCount: row.message_count,
       lastMessageAt: row.last_message_at,
     };
+  }
+
+  /** Later than every known message in the thread, also when a peer's clock is ahead of ours. */
+  getNextTimestampForThread(threadId?: string): number {
+    const last = (threadId && this.getThreadState(threadId)?.lastMessageAt) || 0;
+    return Math.min(Math.max(Date.now(), last + 1), MAX_DATE_MS);
   }
 
   getNextHopsForThread(

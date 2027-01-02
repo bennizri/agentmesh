@@ -80,7 +80,7 @@ export class DraftEngine {
   write(messageId: string): boolean {
     const message = this.options.store.getMessageById(messageId);
     if (!message || message.direction !== "inbound" || message.status !== "accepted") return false;
-    if (message.hops >= message.maxHops || !this.contactOf(message)) return false;
+    if (!this.contactOf(message)) return false;
     if (this.drafts.isAnswered(messageId) || !this.drafts.begin(messageId)) return false;
     this.options.onChange?.();
     this.queued += 1;
@@ -120,6 +120,7 @@ export class DraftEngine {
         type: draft.replyType,
         payload: text.trim(),
         threadId: message.threadId,
+        hopsOverride: 0,
       });
       sentId = sent.envelope.id;
     } catch (err) {
@@ -171,6 +172,7 @@ export class DraftEngine {
         contact,
         responder: this.options.responder ?? createProviderResponder(withInstalledProvider(node.autopilot)),
         allowReadOnlyTools: false,
+        replyHops: 0,
       });
       this.drafts.move(message.id, ["writing"], "ready", { text: replyText, replyType });
       if (!this.drafts.isAnswered(message.id)) this.options.onReady?.(message, contact);
