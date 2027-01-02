@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import Database from "better-sqlite3";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -11,6 +12,8 @@ import { watchCodexChat } from "../src/wake/codex.js";
 import { findCodexHost, isAlive, isOpenChat, processStartedAt, type ProcessLookup } from "../src/wake/processes.js";
 import { buildHookCommand, installHooks, isInstalled, uninstallHooks, wakeTargets, type WakeTarget } from "../src/wake/settings.js";
 import { ConversationOwner } from "../src/wake/owner.js";
+import { startUiServer } from "../src/ui-server.js";
+import { WakeStore } from "../src/wake/store.js";
 import { watchInbox } from "../src/wake/watcher.js";
 import { acquireWorkerLock } from "../src/worker/lock.js";
 
@@ -84,14 +87,14 @@ describe("wake watcher", () => {
     const chat = watch(1);
     await pause();
     receive("QUESTION", "ask");
-    assert.match((await chat) ?? "", /only after the user approves/);
+    assert.match((await chat) ?? "", /only after the user approves that text in this chat, and then pass userApproved: true/);
     setAutopilotEnabled(true, home);
     const auto = watch(1);
     await pause(20);
     receive("QUESTION", "auto-reply");
     const notice = (await auto) ?? "";
     assert.match(notice, /automatic replies/);
-    assert.doesNotMatch(notice, /only after the user approves/);
+    assert.doesNotMatch(notice, /only after the user approves|userApproved/);
   });
 
   it("does not wake for messages that were unread before the first use, or twice for one message", async () => {
@@ -184,6 +187,59 @@ describe("wake watcher", () => {
     await first;
     await second;
     for (const owner of [one, two, outside]) owner.close();
+  });
+
+  it("shows in the app which chat talks with a contact, and lets the user choose another", async () => {
+    const wake = new WakeStore(getDatabasePath(home));
+    const open = (chatId: string, cwd: string): void =>
+      wake.register({
+        chatId, cwd, hostPid: process.pid, hostStartedAt: processStartedAt(process.pid), watcherPid: process.pid,
+        token: chatId, transcriptPath: `/t/${chatId}`, lastActive: Date.now(),
+      });
+    open("claude:1", "/work/admin");
+    open("codex:2", "/work/shop");
+    const ui = await startUiServer({ homeDir: home, port: 0, openBrowser: false });
+    const call = async (route: string, body?: unknown): Promise<{ status: number; data: Record<string, any> }> => {
+      const res = await fetch(`${ui.url}${route}`, {
+        method: body === undefined ? "GET" : "POST",
+        headers: { "X-AgentMesh-Token": ui.apiToken, "Content-Type": "application/json" },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      return { status: res.status, data: (await res.json()) as Record<string, any> };
+    };
+    const speaker = async (): Promise<unknown> => (await call("/api/state")).data.contacts[0].speakerChatId;
+    try {
+      const { openChats } = (await call("/api/state")).data;
+      assert.deepEqual(
+        openChats.map((c: { program: string; folder: string }) => [c.program, c.folder]).sort(),
+        [["Claude Code", "admin"], ["Codex", "shop"]]
+      );
+      assert.equal(await speaker(), null);
+      const route = `/api/contacts/${peer}/speaker`;
+      assert.equal((await call(route, { chatId: "codex:2" })).status, 200);
+      assert.equal(await speaker(), "codex:2");
+      assert.equal((await call(route, { chatId: "claude:404" })).status, 409);
+      assert.equal((await call(route, {})).status, 400);
+      assert.equal((await call(`/api/contacts/${me}/speaker`, { chatId: null })).status, 404);
+      assert.equal(await speaker(), "codex:2");
+      await call(route, { chatId: null });
+      assert.equal(await speaker(), null);
+    } finally {
+      await ui.close();
+      wake.close();
+    }
+  });
+
+  it("upgrades a database from before chats had a folder", () => {
+    const dbPath = getDatabasePath(home);
+    new WakeStore(dbPath).close();
+    const db = new Database(dbPath);
+    db.exec("ALTER TABLE wake_chats DROP COLUMN cwd");
+    db.prepare("INSERT INTO wake_chats VALUES ('claude:5', 5, 0, 5, 't', '', 1)").run();
+    db.close();
+    const upgraded = new WakeStore(dbPath);
+    assert.equal(upgraded.chats()[0]?.cwd, "");
+    upgraded.close();
   });
 
   it("gives the contact back to a chat that was closed and resumed", async () => {

@@ -17,6 +17,7 @@ interface CodexHookInput {
   session_id?: string;
   transcript_path?: string | null;
   hook_event_name?: string;
+  cwd?: string;
 }
 
 export function codexChatId(sessionId: string): string {
@@ -37,15 +38,15 @@ export function handleCodexHook(homeDir: string): void {
     if (hostPid === null) return;
     const known = store.chats().find((chat) => chat.chatId === chatId);
     if (known && known.hostPid === hostPid && isAlive(known.watcherPid)) return store.touch(chatId);
-    startWatcher(homeDir, input.session_id, hostPid, input.transcript_path ?? "");
+    startWatcher(homeDir, input.session_id, hostPid, input.transcript_path ?? "", input.cwd ?? "");
   } finally {
     store.close();
   }
 }
 
-function startWatcher(homeDir: string, sessionId: string, hostPid: number, transcriptPath: string): void {
+function startWatcher(homeDir: string, sessionId: string, hostPid: number, transcriptPath: string, cwd: string): void {
   const args = [resolveCliPath(), "wake", "watch-codex", "--home", homeDir, "--session", sessionId];
-  args.push("--host", String(hostPid), "--transcript", transcriptPath);
+  args.push("--host", String(hostPid), "--transcript", transcriptPath, "--cwd", cwd);
   spawn(process.execPath, args, { detached: true, stdio: "ignore", windowsHide: true }).unref();
 }
 

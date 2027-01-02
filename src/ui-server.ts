@@ -24,6 +24,7 @@ import {
 } from "./autopilot.js";
 import {
   addContact,
+  findContactByNpub,
   getConfigPath,
   getDatabasePath,
   getNodeHome,
@@ -59,6 +60,7 @@ import { approveAndRelay } from "./approvals.js";
 import { maskRelayUrl } from "./relay-validate.js";
 import { MessageStore, type StoredMessage } from "./storage.js";
 import { listBoardTasks } from "./ui/board-tasks.js";
+import { Speakers } from "./wake/speakers.js";
 import { renderAppHtml } from "./ui-template.js";
 
 export interface UiServerOptions {
@@ -162,6 +164,7 @@ export async function startUiServer(
   const config = loadConfig(homeDir);
   const store = new MessageStore(getDatabasePath(homeDir));
   const nostr = new NostrClient({ config, store, homeDir });
+  const speakers = new Speakers(getDatabasePath(homeDir));
   const myNpubQrSvg = await QRCode.toString(config.npub, {
     type: "svg",
     margin: 2,
@@ -327,12 +330,15 @@ export async function startUiServer(
     const summaries = store.getPeerSummaries();
     const summaryMap = new Map(summaries.map((s) => [s.peerNpub, s]));
 
+    const { chats: openChats, byContact } = speakers.list();
+
     const contacts = latest.contacts.map((c) => {
       const s = summaryMap.get(c.npub);
       return {
         ...c,
         blocked: c.blocked === true,
         requireApproval: c.requireApproval === true,
+        speakerChatId: byContact.get(c.npub) ?? null,
         lastMessageAt: s?.lastMessageAt ?? null,
         lastPayload: s?.lastPayload ?? null,
         lastType: s?.lastType ?? null,
@@ -381,6 +387,7 @@ export async function startUiServer(
             : (latest.contacts.find((c) => c.npub === t.claimedByNpub)?.name ?? null),
       })),
       contacts,
+      openChats,
       activeInvites: listActiveInvites(homeDir),
       quarantinedPendingCount: store.getQuarantinedCount(),
     };
@@ -676,6 +683,27 @@ export async function startUiServer(
         return;
       }
 
+      const speakerRoute = /^\/api\/contacts\/([^/]+)\/speaker$/.exec(pathname);
+      if (method === "POST" && speakerRoute) {
+        const npub = decodeURIComponent(speakerRoute[1]!);
+        const { chatId } = await readJsonBody(req);
+        if (chatId !== null && typeof chatId !== "string") {
+          sendJson(res, 400, { error: "Field 'chatId' (string or null) is required." });
+          return;
+        }
+        if (!findContactByNpub(npub, nostr.refreshConfig())) {
+          sendJson(res, 404, { error: "Contact not found." });
+          return;
+        }
+        if (!speakers.choose(npub, chatId)) {
+          sendJson(res, 409, { error: "הצ'אט הזה כבר נסגר" });
+          return;
+        }
+        broadcast("state_changed", { reason: "speaker_changed" });
+        sendJson(res, 200, { chatId });
+        return;
+      }
+
       if (method === "PATCH" && pathname.startsWith("/api/contacts/")) {
         const npub = decodeURIComponent(pathname.slice("/api/contacts/".length));
         const body = await readJsonBody(req);
@@ -749,6 +777,7 @@ export async function startUiServer(
           type: typeRaw,
           payload: payload.trim(),
           threadId,
+          hopsOverride: 0,
         });
         broadcast("state_changed", { reason: "message_sent" });
         sendJson(res, 200, result);
@@ -909,6 +938,7 @@ export async function startUiServer(
     sseClients.clear();
     await drafts.close();
     nostr.close();
+    speakers.close();
     store.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   };

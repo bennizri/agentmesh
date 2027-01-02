@@ -12,6 +12,8 @@ export interface WakeChat {
   token: string;
   transcriptPath: string;
   lastActive: number;
+  /** Folder the chat works in, shown to the user. */
+  cwd?: string;
 }
 
 export type ProcessCheck = (pid: number, startedAt?: number) => boolean;
@@ -69,6 +71,22 @@ export class WakeStore {
         host_started_at INTEGER NOT NULL,
         transcript_path TEXT NOT NULL
       )`);
+    this.createChatTables();
+    this.addCwdColumn();
+  }
+
+  private addCwdColumn(): void {
+    const columns = this.db.pragma("table_info(wake_chats)") as Array<{ name: string }>;
+    if (columns.some((column) => column.name === "cwd")) return;
+    try {
+      this.db.exec("ALTER TABLE wake_chats ADD COLUMN cwd TEXT NOT NULL DEFAULT ''");
+    } catch (err) {
+      // Another process added it in the meantime.
+      if (!String(err).includes("duplicate column")) throw err;
+    }
+  }
+
+  private createChatTables(): void {
     const exists = this.db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'wake_notices'");
     if (exists.get()) return;
     this.db
@@ -99,10 +117,10 @@ export class WakeStore {
   register(chat: WakeChat): void {
     this.db
       .prepare(
-        `INSERT OR REPLACE INTO wake_chats (chat_id, host_pid, host_started_at, watcher_pid, token, transcript_path, last_active)
-         VALUES (@chatId, @hostPid, @hostStartedAt, @watcherPid, @token, @transcriptPath, @lastActive)`
+        `INSERT OR REPLACE INTO wake_chats (chat_id, host_pid, host_started_at, watcher_pid, token, transcript_path, last_active, cwd)
+         VALUES (@chatId, @hostPid, @hostStartedAt, @watcherPid, @token, @transcriptPath, @lastActive, @cwd)`
       )
-      .run(chat);
+      .run({ cwd: "", ...chat });
     // The same chat after /clear (same program) or after it was closed and resumed (same transcript).
     this.db
       .prepare(
@@ -121,6 +139,11 @@ export class WakeStore {
          VALUES (?, ?, ?, ?)`
       )
       .run(contactNpub, chat.chatId, chat.hostStartedAt, chat.transcriptPath);
+  }
+
+  /** The next chat that writes to the contact becomes its chat. */
+  clearOwner(contactNpub: string): void {
+    this.db.prepare("DELETE FROM wake_owners WHERE contact_npub = ?").run(contactNpub);
   }
 
   /** The open chat that talks with each contact. Contacts whose chat closed are left out. */
@@ -167,7 +190,7 @@ export class WakeStore {
     return this.db
       .prepare(
         `SELECT chat_id AS chatId, host_pid AS hostPid, host_started_at AS hostStartedAt, watcher_pid AS watcherPid, token,
-                transcript_path AS transcriptPath, last_active AS lastActive
+                transcript_path AS transcriptPath, last_active AS lastActive, cwd
          FROM wake_chats ORDER BY last_active DESC, rowid DESC`
       )
       .all() as WakeChat[];

@@ -89,6 +89,7 @@ export interface SendMessageParams {
   type: MessageType;
   payload: string;
   threadId?: string;
+  /** 0 starts the thread's hop count again on both sides. Only for a message that a human approved. */
   hopsOverride?: number;
   maxHops?: number;
   publishTimeoutMs?: number;
@@ -314,6 +315,7 @@ export class NostrClient {
       threadId: params.threadId,
       hops,
       maxHops: effectiveMaxHops,
+      timestamp: this.store.getNextTimestampForThread(params.threadId),
     });
 
     const conversationKey = nip44.v2.utils.getConversationKey(

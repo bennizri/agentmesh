@@ -15,6 +15,22 @@ export const CHAT_STYLES = `
   .chat-peer-meta { display: flex; align-items: center; gap: 12px; min-width: 0; }
   .chat-peer-name { font-weight: 600; font-size: 15px; display: flex; align-items: center; gap: 8px; }
   .chat-peer-sub { color: var(--text-muted); text-align: end; }
+  .chat-speaker { display: flex; align-items: center; gap: 8px; margin-block-start: 4px; font-size: 12px; color: var(--text-secondary); }
+  .chat-speaker span { white-space: nowrap; }
+  .speaker-select {
+    min-height: 28px;
+    max-width: min(320px, 60vw);
+    padding: 0 8px;
+    border: 1px solid var(--field-border);
+    border-radius: 6px;
+    background: var(--surface-2);
+    color: var(--text);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .speaker-select:disabled { cursor: default; color: var(--text-muted); }
+  .contact-speaker { font-size: 12px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .trust-toggle { min-height: 24px; border: 0; padding: 0 8px; border-radius: 6px; font-size: 12px; font-weight: 400; gap: 4px; }
   .trust-toggle.pill-swarm:hover:not(:disabled) { background: var(--emerald-soft); box-shadow: inset 0 0 0 1px currentColor; }
   .trust-toggle.pill-colleague:hover:not(:disabled) { background: var(--amber-soft); box-shadow: inset 0 0 0 1px currentColor; }

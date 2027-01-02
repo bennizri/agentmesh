@@ -41,6 +41,10 @@ function renderChatHeaderMarkup(): string {
               <span id="chatPeerTrust"></span>
             </div>
             <div class="chat-peer-sub mono ltr" id="chatPeerNpub"></div>
+            <label class="chat-speaker" title="הצ'אט שמתעורר כשמגיעה הודעה מאיש הקשר הזה, ועונה לו">
+              <span>הסוכן שמדבר</span>
+              <select id="chatSpeaker" class="speaker-select"></select>
+            </label>
           </div>
         </div>
         <div class="chat-controls">

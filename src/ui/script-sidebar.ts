@@ -9,6 +9,17 @@ function contactBadgeHtml(contact) {
   return contact.unreadCount > 0 ? '<span class="pill pill-unread">' + contact.unreadCount + '</span>' : "";
 }
 
+// The open chat on this computer that talks with the contact, if there is one.
+function speakerName(chat) {
+  return chat.folder || chat.program;
+}
+
+function speakerLineHtml(contact) {
+  const chat = state.openChats?.find((c) => c.chatId === contact.speakerChatId);
+  if (!chat) return "";
+  return '<span class="contact-speaker">מדבר: <bdi>' + escapeHtml(speakerName(chat)) + '</bdi></span>';
+}
+
 function contactCardHtml(contact) {
   const npub = escapeHtml(contact.npub);
   const blocked = contact.blocked === true;
@@ -23,6 +34,7 @@ function contactCardHtml(contact) {
         '<span class="contact-row"><bdi class="contact-name">' + escapeHtml(contact.name) + '</bdi>' + trust +
           '<span class="contact-time" style="margin-inline-start:auto;">' + fmtDay(contact.lastMessageAt) + '</span></span>' +
         '<span class="contact-row"><span class="contact-preview" dir="auto">' + escapeHtml(preview) + '</span>' + contactBadgeHtml(contact) + '</span>' +
+        speakerLineHtml(contact) +
       '</span>' +
     '</button>' +
     '<button type="button" class="contact-switch" role="switch" aria-label="חיבור עם ' + escapeHtml(contact.name) + '" aria-checked="' + !blocked + '" data-toggle="' + npub + '" data-focus="toggle-' + npub + '" ' +

@@ -71,12 +71,13 @@ async function runWatch(opts: { home?: string }): Promise<void> {
   const claudePid = Number(process.env.CLAUDE_PID);
   if (!claudePid || !canWatch(homeDir)) return;
   if (!isOpenChat(claudePid, process.env.CLAUDE_CODE_ENTRYPOINT)) return;
-  const input = JSON.parse(fs.readFileSync(0, "utf8")) as { transcript_path?: string };
+  const input = JSON.parse(fs.readFileSync(0, "utf8")) as { transcript_path?: string; cwd?: string };
   const notice = await watchInbox({
     homeDir,
     chatId: `claude:${claudePid}`,
     hostPid: claudePid,
     transcriptPath: input.transcript_path ?? "",
+    cwd: input.cwd,
   });
   if (!notice) return;
   process.stderr.write(`${notice}\n`);
@@ -143,11 +144,13 @@ export function registerWakeCommands(program: Command): void {
     .requiredOption("--session <id>")
     .requiredOption("--host <pid>")
     .requiredOption("--transcript <path>")
-    .action((opts: { home: string; session: string; host: string; transcript: string }) =>
+    .option("--cwd <path>")
+    .action((opts: { home: string; session: string; host: string; transcript: string; cwd?: string }) =>
       watchCodexChat(opts.session, {
         homeDir: opts.home,
         hostPid: Number(opts.host),
         transcriptPath: opts.transcript,
+        cwd: opts.cwd,
       })
     );
 }
