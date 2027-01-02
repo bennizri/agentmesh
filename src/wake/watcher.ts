@@ -110,15 +110,16 @@ export class Watcher {
 
   private claimOurs(pending: PendingMessage[], open: WakeChat[], config: NodeConfig): PendingMessage[] {
     const { chatId } = this.options;
+    const owners = this.store.owners(open);
     return pending
       .filter((msg) => !open.some((chat) => chat.chatId === msg.notifiedChat))
       .filter((msg) => !findContactByNpub(msg.fromNpub, config)?.blocked)
       .filter((msg) => !this.isForWorker(msg, config))
-      .filter((msg) => this.chooseChat(msg, open)?.chatId === chatId)
+      .filter((msg) => (owners.get(msg.fromNpub) ?? this.chooseChat(msg, open))?.chatId === chatId)
       .filter((msg) => this.store.claim(msg, chatId));
   }
 
-  /** The chat that took part in the thread, otherwise the one used last. */
+  /** For a contact no open chat owns: the chat that took part in the thread, otherwise the one used last. */
   private chooseChat(msg: PendingMessage, open: WakeChat[]): WakeChat | undefined {
     const pick = (chats: WakeChat[]): WakeChat | undefined =>
       chats.find((chat) => this.knowsThread(chat, msg.threadId)) ?? chats[0];

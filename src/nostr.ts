@@ -179,6 +179,8 @@ export interface JoinInviteResult {
 }
 
 export interface WaitForMessageOptions {
+  /** Ignores messages from these npubs. */
+  excludeFrom?: string[];
   threadId?: string;
   from?: string;
   types?: MessageType[];
@@ -1030,6 +1032,7 @@ export class NostrClient {
     const matches = (msg: StoredMessage): boolean => {
       if (msg.direction !== "inbound" || msg.status !== "accepted") return false;
       if (options.threadId && msg.threadId !== options.threadId) return false;
+      if (options.excludeFrom?.includes(msg.fromNpub)) return false;
       if (expectedFromNpub && msg.fromNpub !== expectedFromNpub) return false;
       if (options.types && options.types.length > 0 && !options.types.includes(msg.type)) {
         return false;
@@ -1042,6 +1045,7 @@ export class NostrClient {
       const candidates = this.store.readMessages({
         unreadOnly: true,
         threadId: options.threadId,
+        excludeFrom: options.excludeFrom,
         markAsRead: false,
         limit: 500,
       });

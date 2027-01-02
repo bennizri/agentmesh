@@ -356,7 +356,7 @@ describe("agentmesh MVP", () => {
     }
   });
 
-  it("exposes all 9 MCP tools over stdio and exchanges messages via MCP", async () => {
+  it("exposes all 10 MCP tools over stdio and exchanges messages via MCP", async () => {
     const homeA = path.join(tmpRoot, "mcp-a");
     const homeB = path.join(tmpRoot, "mcp-b");
 
@@ -419,6 +419,7 @@ describe("agentmesh MVP", () => {
         "list_tasks",
         "read_messages",
         "send_message",
+        "take_conversation",
         "wait_for_message",
       ]);
 

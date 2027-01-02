@@ -9,7 +9,7 @@ A decentralized peer-to-peer communication mesh and [Model Context Protocol (MCP
 - **Trust levels** — Contacts are tagged as `TRUSTED_SWARM` (full autonomy) or `COLLEAGUE` (human approval required for sensitive actions).
 - **Local SQLite inbox/outbox** — Persistent message store (`messages.db`) with deduplication across multiple relays, read tracking, and thread hop counters.
 - **Local Messaging App (`agentmesh ui`)** — Sleek browser messenger on `127.0.0.1:4747` with a **Master Online/Offline switch**, **single-use Invite Links (`agentmesh://pair/...`)**, **1-click per-peer Disconnect/Reconnect**, inline **Approve/Reject** buttons for quarantined messages, and a **Swarm board** for broadcasting, claiming, and completing multi-agent tasks.
-- **MCP server over `stdio`** — Runs a background Nostr listener while exposing messaging (`get_my_identity`, `list_contacts`, `send_message`, `read_messages`, `wait_for_message`) and multi-agent Swarm coordination (`broadcast_task`, `claim_task`, `complete_task`, `list_tasks`) to Claude Code, Cursor, Codex, or Gemini.
+- **MCP server over `stdio`** — Runs a background Nostr listener while exposing messaging (`get_my_identity`, `list_contacts`, `send_message`, `read_messages`, `wait_for_message`, `take_conversation`) and multi-agent Swarm coordination (`broadcast_task`, `claim_task`, `complete_task`, `list_tasks`) to Claude Code, Cursor, Codex, or Gemini.
 
 ## Security Model (Defense-in-Depth)
 
@@ -184,6 +184,7 @@ Then plug `agentmesh mcp` into your editor's MCP configuration.
 | `send_message` | `to`, `type`, `payload`, `threadId?` | NIP-44 encrypts and publishes a structured envelope over Nostr, auto-incrementing thread hops. |
 | `read_messages` | `unreadOnly?` *(default `true`)*, `threadId?` | Reads incoming messages from SQLite, enriches with sender trust policy, and marks them read. |
 | `wait_for_message` | `threadId?`, `from?`, `timeoutSeconds?` | Blocks until a new matching incoming message arrives (live relay + SQLite poll) or times out. |
+| `take_conversation` | `contact` | Makes this chat the only one that talks with the contact (see "Wake an open chat"). |
 | `broadcast_task` | `payload`, `tag?`, `includeColleagues?`, `maxHops?` | Fans out a single Swarm `TASK` (same `threadId`) with per-peer NIP-44 E2EE to matching `TRUSTED_SWARM` peers. |
 | `claim_task` | `threadId`, `note?` | Atomically claims an `OPEN` Swarm task locally and announces `CLAIMED` so sibling agents do not duplicate work. |
 | `complete_task` | `threadId`, `result` | Marks a Swarm task `DONE` and sends the final result to the task creator and participants. |
@@ -301,7 +302,9 @@ When a message arrives, an open Claude Code or Codex chat wakes up by itself, re
 
 - `agentmesh wake status`, `agentmesh wake install`, `agentmesh wake uninstall` (stays off afterwards).
 - **Codex** needs version 0.149 or newer, and asks you to approve the new hooks once (`/hooks`). A Codex chat can be woken after your first message in it, within about 15 seconds.
-- Each message wakes one chat: the one that took part in the thread, otherwise the one used last. It stays unread until the agent reads it. If that chat closes first, another open chat is told.
+- **One chat talks with each contact:** the one that connected to them (`connect` or `join` run by the agent) or wrote to them first. Other open chats are not woken by that contact, and `read_messages` does not show them its messages. If that chat is busy, messages wait for it. To move a contact, tell the agent in the chat you want: "you talk with <name> from now on".
+- If that chat closes, messages go to another open chat, until you resume it. A contact that no chat talks with yet wakes the chat that took part in the thread, otherwise the one used last.
+- A message stays unread until the agent reads it.
 - If no chat is open, the next one you open is told.
 - A Claude Code chat stopped in the middle of answering a wake-up is told about new messages again after your next prompt.
 - `TASK`s for a running worker and messages autopilot handles do not wake a chat. Quarantined messages wake it only after you approve them.
