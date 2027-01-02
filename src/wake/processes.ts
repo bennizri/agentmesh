@@ -10,7 +10,7 @@ export type ProcessLookup = (pid: number) => ProcessInfo | null;
 /** Chats that stay open and wait for the user. Unknown programs are left alone. */
 const CHAT_ENTRYPOINTS = new Set(["cli", "t3-code", "claude-vscode", "claude-desktop"]);
 
-const MAX_ANCESTORS = 30;
+export const MAX_ANCESTORS = 30;
 
 /** The clock can be corrected after a program started, so start times are compared loosely. */
 const START_TOLERANCE_MS = 2 * 60_000;
@@ -48,7 +48,7 @@ export function isAlive(pid: number, startedAt: number = 0): boolean {
   return !known.startedAt || Math.abs(known.startedAt - startedAt) < START_TOLERANCE_MS;
 }
 
-const lookupWithPs: ProcessLookup = (pid) => {
+export const lookupWithPs: ProcessLookup = (pid) => {
   if (process.platform === "win32") return null;
   try {
     const line = execFileSync("ps", ["-ww", "-o", "ppid=", "-o", "args=", "-p", String(pid)], {

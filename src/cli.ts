@@ -35,6 +35,7 @@ import {
   MESSAGE_TYPES,
 } from "./protocol.js";
 import { registerServiceCommands } from "./service/commands.js";
+import { takeConversationFromCli } from "./wake/owner.js";
 import { ensureWakeInstalled, registerWakeCommands } from "./wake/commands.js";
 import { registerWorkerCommands } from "./worker/commands.js";
 import { describeProviderAccess, supportsReadOnlyTools, withInstalledProvider } from "./providers.js";
@@ -183,6 +184,7 @@ program
           ? `${result.recipientContact.name} (${result.toNpub})`
           : result.toNpub;
 
+        takeConversationFromCli(homeDir, result.toNpub, { onlyIfFree: true });
         console.log("Message sent:");
         console.log(`  To:        ${recipientLabel}`);
         console.log(`  Type:      ${result.envelope.type}`);
@@ -859,6 +861,7 @@ program
       const result = await nostr.joinWithInviteLink(link);
       console.log(`Pairing request sent to "${result.peerContact.name}" (${result.peerContact.npub})`);
       console.log(`  Relays OK: ${result.publishedRelays.map(maskRelayUrl).join(", ")}`);
+      takeConversationFromCli(homeDir, result.peerContact.npub);
       console.log("You can now message them once their node processes the invite.");
     } finally {
       nostr.close();
@@ -903,6 +906,7 @@ program
         const result = await nostr.joinWithInviteLink(link);
         peerNpub = result.peerContact.npub;
         peerName = result.peerContact.name;
+        takeConversationFromCli(homeDir, peerNpub);
         console.log(`Connected to "${peerName}" (${peerNpub})`);
         console.log(`Relays OK: ${result.publishedRelays.map(maskRelayUrl).join(", ")}`);
       } finally {

@@ -10,6 +10,7 @@ import { MessageStore } from "../src/storage.js";
 import { watchCodexChat } from "../src/wake/codex.js";
 import { findCodexHost, isAlive, isOpenChat, processStartedAt, type ProcessLookup } from "../src/wake/processes.js";
 import { buildHookCommand, installHooks, isInstalled, uninstallHooks, wakeTargets, type WakeTarget } from "../src/wake/settings.js";
+import { ConversationOwner } from "../src/wake/owner.js";
 import { watchInbox } from "../src/wake/watcher.js";
 import { acquireWorkerLock } from "../src/worker/lock.js";
 
@@ -125,6 +126,86 @@ describe("wake watcher", () => {
     receive("QUESTION", "thread-b");
     assert.match((await newer) ?? "", /thread-b/);
     await close(1, older);
+  });
+
+  /** What an agentmesh process started by this chat sees. */
+  function from(claudePid: number): ConversationOwner {
+    return new ConversationOwner(getDatabasePath(home), {
+      startPid: claudePid * 100,
+      lookup: (pid) => (pid === claudePid * 100 ? { parentPid: claudePid, command: "node" } : null),
+      alive: (pid) => !dead.has(pid),
+    });
+  }
+
+  it("keeps a contact with the chat that connected, even for new threads, while another chat is in use", async () => {
+    const connected = watch(1);
+    await pause(20);
+    const connection = from(1);
+    assert.equal(connection.take(peer), "taken");
+    const other = watch(2, "... thread-e ...");
+    await pause();
+    receive("QUESTION", "brand-new");
+    receive("ANSWER", "thread-e");
+    const notice = (await connected) ?? "";
+    assert.match(notice, /brand-new/);
+    assert.match(notice, /thread-e/);
+
+    // Busy for longer than busyMs: the message waits for it instead of moving.
+    dead.add(1001);
+    const impatient = watch(2, "", 50);
+    assert.equal(await other, null);
+    receive("QUESTION", "while-busy");
+    await pause(250);
+    dead.delete(1001);
+    assert.match((await watch(1)) ?? "", /while-busy/);
+    await close(2, impatient);
+    connection.close();
+  });
+
+  it("does not show another chat's contact, and moves it only on request or when its chat closes", async () => {
+    const first = watch(1);
+    const second = watch(2);
+    await pause(20);
+    const [one, two, outside] = [from(1), from(2), from(9)];
+    assert.equal(one.take(peer, { onlyIfFree: true }), "taken");
+    assert.equal(two.take(peer, { onlyIfFree: true }), "other_chat");
+    assert.deepEqual([one.ownedByOthers(), two.ownedByOthers(), outside.ownedByOthers()], [[], [peer], [peer]]);
+    assert.equal(outside.take(peer), "unknown_chat");
+
+    const id = receive("QUESTION", "private");
+    assert.equal(store.readMessages({ unreadOnly: true, excludeFrom: two.ownedByOthers() }).length, 0);
+    assert.equal(store.readMessages({ unreadOnly: true, excludeFrom: one.ownedByOthers() })[0]?.id, id);
+
+    assert.equal(two.take(peer), "taken");
+    assert.deepEqual([one.ownedByOthers(), two.ownedByOthers()], [[peer], []]);
+    dead.add(2);
+    assert.deepEqual(one.ownedByOthers(), []);
+    dead.add(1);
+    await first;
+    await second;
+    for (const owner of [one, two, outside]) owner.close();
+  });
+
+  it("gives the contact back to a chat that was closed and resumed", async () => {
+    const before = watch(1);
+    await pause(20);
+    const connection = from(1);
+    connection.take(peer);
+    await close(1, before);
+    const other = watch(2);
+    const transcriptPath = path.join(root, "1.jsonl");
+    const resumed = watchInbox({
+      homeDir: home, chatId: "3", hostPid: 3, transcriptPath, watcherPid: 1003, pollMs: 10, settleMs: 0,
+      alive: (pid) => !dead.has(pid),
+    });
+    await pause();
+    const later = watch(2); // used last
+    assert.equal(await other, null);
+    await pause(20);
+    receive("QUESTION", "after-resume");
+    assert.match((await resumed) ?? "", /after-resume/);
+    await close(2, later);
+    connection.close();
   });
 
   it("tells another chat when the one that was told closed without reading", async () => {

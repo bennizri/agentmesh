@@ -119,6 +119,8 @@ export interface HealthSummary {
 }
 
 export interface ReadMessagesOptions {
+  /** Leaves out (and keeps unread) messages from these npubs. */
+  excludeFrom?: string[];
   unreadOnly?: boolean;
   threadId?: string;
   includeOutbound?: boolean;
@@ -547,6 +549,11 @@ export class MessageStore {
     if (options.threadId) {
       conditions.push("thread_id = ?");
       params.push(options.threadId);
+    }
+
+    if (options.excludeFrom?.length) {
+      conditions.push(`from_npub NOT IN (${options.excludeFrom.map(() => "?").join(", ")})`);
+      params.push(...options.excludeFrom);
     }
 
     const whereClause =

@@ -25,6 +25,9 @@ export interface PendingMessage {
   notifiedChat: string | null;
 }
 
+/** The same program even if the clock was corrected after it started. */
+const SAME_START_MS = 2 * 60_000;
+
 /** Marks messages that were already unread when wake-ups were first used. */
 const BEFORE_FIRST_USE = "";
 
@@ -59,6 +62,13 @@ export class WakeStore {
   }
 
   private migrate(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS wake_owners (
+        contact_npub TEXT PRIMARY KEY,
+        chat_id TEXT NOT NULL,
+        host_started_at INTEGER NOT NULL,
+        transcript_path TEXT NOT NULL
+      )`);
     const exists = this.db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'wake_notices'");
     if (exists.get()) return;
     this.db
@@ -93,6 +103,39 @@ export class WakeStore {
          VALUES (@chatId, @hostPid, @hostStartedAt, @watcherPid, @token, @transcriptPath, @lastActive)`
       )
       .run(chat);
+    // The same chat after /clear (same program) or after it was closed and resumed (same transcript).
+    this.db
+      .prepare(
+        `UPDATE wake_owners SET chat_id = @chatId, host_started_at = @hostStartedAt, transcript_path = @transcriptPath
+         WHERE (chat_id = @chatId AND ABS(host_started_at - @hostStartedAt) < ${SAME_START_MS})
+            OR (transcript_path != '' AND transcript_path = @transcriptPath)`
+      )
+      .run(chat);
+  }
+
+  /** From now on only this chat talks with the contact, for as long as it is open. */
+  setOwner(contactNpub: string, chat: WakeChat): void {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO wake_owners (contact_npub, chat_id, host_started_at, transcript_path)
+         VALUES (?, ?, ?, ?)`
+      )
+      .run(contactNpub, chat.chatId, chat.hostStartedAt, chat.transcriptPath);
+  }
+
+  /** The open chat that talks with each contact. Contacts whose chat closed are left out. */
+  owners(open: WakeChat[]): Map<string, WakeChat> {
+    const rows = this.db
+      .prepare("SELECT contact_npub AS npub, chat_id AS chatId, host_started_at AS startedAt FROM wake_owners")
+      .all() as Array<{ npub: string; chatId: string; startedAt: number }>;
+    const owners = new Map<string, WakeChat>();
+    for (const row of rows) {
+      const chat = open.find(
+        (c) => c.chatId === row.chatId && Math.abs(c.hostStartedAt - row.startedAt) < SAME_START_MS
+      );
+      if (chat) owners.set(row.npub, chat);
+    }
+    return owners;
   }
 
   touch(chatId: string): void {
