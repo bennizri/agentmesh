@@ -19,7 +19,8 @@ function quarantineCardHtml(m) {
 }
 
 function bubbleHtml(m) {
-  const canAiReply = m.direction === "inbound" && (m.type === "QUESTION" || m.type === "TASK") && m.hops < m.maxHops;
+  const canAiReply = m.direction === "inbound" && (m.type === "QUESTION" || m.type === "TASK") &&
+    (!state.autopilotEnabled || m.hops < m.maxHops);
   return '<div class="msg-row ' + m.direction + '"><div class="bubble">' +
     '<div class="bubble-header"><bdi>' + escapeHtml(m.type) + '</bdi>' +
       '<span title="מספר הקפיצות בשרשור"><bdi dir="ltr">' + m.hops + '/' + m.maxHops + '</bdi> · ' + fmtTime(m.timestamp) + '</span></div>' +

@@ -13,6 +13,7 @@ export interface WatchOptions {
   chatId: string;
   hostPid: number;
   transcriptPath: string;
+  cwd?: string;
   watcherPid?: number;
   pollMs?: number;
   /** Lets `wait_for_message` and autopilot take a message first. */
@@ -72,11 +73,12 @@ export class Watcher {
       busyMs: 120_000,
       alive: isAlive,
       ...options,
+      cwd: options.cwd ?? "",
     };
     const dbPath = getDatabasePath(options.homeDir);
     new MessageStore(dbPath).close(); // creates the tables this reads
     this.store = new WakeStore(dbPath);
-    const { chatId, hostPid, watcherPid, transcriptPath } = this.options;
+    const { chatId, hostPid, watcherPid, transcriptPath, cwd } = this.options;
     this.store.register({
       chatId,
       hostPid,
@@ -85,6 +87,7 @@ export class Watcher {
       token: this.token,
       transcriptPath,
       lastActive: Date.now(),
+      cwd,
     });
   }
 

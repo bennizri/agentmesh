@@ -244,8 +244,8 @@ function rowToStoredMessage(row: MessageRow): StoredMessage {
   };
 }
 
-/** The latest time that a Date can hold. A peer chooses its own timestamps. */
-const MAX_DATE_MS = 8_640_000_000_000_000;
+/** How far our timestamps follow a peer's fast clock. A peer chooses its own timestamps, so there is a limit. */
+const MAX_CLOCK_LEAD_MS = 10 * 60_000;
 /** Keeps the table small if a blocked contact sends a flood of messages. */
 const BLOCKED_EVENT_RETENTION_MS = 30 * 24 * 60 * 60 * 1_000;
 
@@ -520,10 +520,11 @@ export class MessageStore {
     };
   }
 
-  /** Later than every known message in the thread, also when a peer's clock is ahead of ours. */
+  /** Later than every known message in the thread, also when a peer's clock is a few minutes ahead of ours. */
   getNextTimestampForThread(threadId?: string): number {
     const last = (threadId && this.getThreadState(threadId)?.lastMessageAt) || 0;
-    return Math.min(Math.max(Date.now(), last + 1), MAX_DATE_MS);
+    const now = Date.now();
+    return Math.min(Math.max(now, last + 1), now + MAX_CLOCK_LEAD_MS);
   }
 
   getNextHopsForThread(

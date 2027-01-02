@@ -72,7 +72,48 @@ async function removePeer(contact) {
   });
 }
 
+function speakerOptionsHtml(contact) {
+  const chats = state.openChats || [];
+  const option = (value, text) =>
+    '<option value="' + escapeHtml(value) + '"' + (value === (contact.speakerChatId || "") ? " selected" : "") + '>' + escapeHtml(text) + '</option>';
+  if (chats.length === 0) return option("", "אין צ'אט פתוח במחשב הזה");
+  return option("", "אוטומטי: הצ'אט הראשון שיכתוב") + chats.map((chat) => option(
+    chat.chatId,
+    speakerName(chat) + " · " + (chat.folder ? chat.program + " · " : "") + "פעיל " + fmtTime(chat.lastActive)
+  )).join("");
+}
+
+function renderSpeaker(contact) {
+  const select = byId("chatSpeaker");
+  select.disabled = !state.openChats?.length;
+  select.onchange = () => {
+    const chat = state.openChats.find((c) => c.chatId === select.value);
+    select.blur();
+    void chooseSpeaker(contact, chat);
+  };
+  // Replacing the options would close the list while the user is choosing.
+  if (select === document.activeElement && select._npub === contact.npub) return;
+  select._npub = contact.npub;
+  patchHtml(select, speakerOptionsHtml(contact));
+  select.value = contact.speakerChatId || "";
+}
+
+async function chooseSpeaker(contact, chat) {
+  await run("speaker:" + contact.npub, "הסוכן לא הוחלף", async () => {
+    await api("/api/contacts/" + encodeURIComponent(contact.npub) + "/speaker", {
+      method: "POST",
+      body: JSON.stringify({ chatId: chat ? chat.chatId : null }),
+    });
+    showToast(chat
+      ? "הודעות חדשות מ-" + contact.name + " יגיעו אל " + speakerName(chat)
+      : "הצ'אט הראשון שיכתוב אל " + contact.name + " ידבר איתו");
+  });
+  // Also after a failure, so the list shows the chat that really talks.
+  await refreshState();
+}
+
 function renderChatHeader(contact) {
+  renderSpeaker(contact);
   byId("chatHeader").style.display = "flex";
   const avatar = byId("chatAvatar");
   avatar.style.background = machineColor(contact.npub);

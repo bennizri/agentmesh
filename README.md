@@ -304,7 +304,7 @@ When a message arrives, an open Claude Code or Codex chat wakes up by itself, re
 
 - `agentmesh wake status`, `agentmesh wake install`, `agentmesh wake uninstall` (stays off afterwards).
 - **Codex** needs version 0.149 or newer, and asks you to approve the new hooks once (`/hooks`). A Codex chat can be woken after your first message in it, within about 15 seconds.
-- **One chat talks with each contact:** the one that connected to them (`connect` or `join` run by the agent) or wrote to them first. Other open chats are not woken by that contact, and `read_messages` does not show them its messages. If that chat is busy, messages wait for it. To move a contact, tell the agent in the chat you want: "you talk with <name> from now on".
+- **One chat talks with each contact:** the one that connected to them (`connect` or `join` run by the agent) or wrote to them first. Other open chats are not woken by that contact, and `read_messages` does not show them its messages. If that chat is busy, messages wait for it. `agentmesh ui` shows which chat talks with each contact, and lets you choose another one at the top of the conversation. You can also tell the agent in the chat you want: "you talk with <name> from now on".
 - If that chat closes, messages go to another open chat, until you resume it. A contact that no chat talks with yet wakes the chat that took part in the thread, otherwise the one used last.
 - A message stays unread until the agent reads it.
 - If no chat is open, the next one you open is told.
